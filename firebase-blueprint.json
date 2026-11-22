@@ -1,0 +1,298 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile of an M R S network identity",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "mrsId": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "secretCode": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["super_admin", "security_admin", "account_admin", "officer", "operative"] },
+        "isSuspended": { "type": "boolean" },
+        "isApproved": { "type": "boolean" },
+        "recoveryEmail": { "type": "string", "maxLength": 254 },
+        "isRecoveryEmailVerified": { "type": "boolean" },
+        "publicKey": { "type": "string", "maxLength": 4096 },
+        "keyFingerprint": { "type": "string", "maxLength": 256 },
+        "status": { "type": "string", "enum": ["online", "away", "offline"] },
+        "statusMessage": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 600000 },
+        "lastSeen": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 254 },
+        "privacySettings": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "mrsId", "displayName", "role", "isSuspended", "isApproved", "publicKey", "keyFingerprint", "status", "createdAt"]
+    },
+    "DirectoryProfile": {
+      "title": "DirectoryProfile",
+      "description": "Minimal public key & presence record accessible only by exact UID lookup (list denied)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "mrsId": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "secretCode": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["super_admin", "security_admin", "account_admin", "officer", "operative"] },
+        "publicKey": { "type": "string", "maxLength": 4096 },
+        "keyFingerprint": { "type": "string", "maxLength": 256 },
+        "isSuspended": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["online", "away", "offline"] },
+        "statusMessage": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 600000 },
+        "lastSeen": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "mrsId", "displayName", "role", "publicKey", "keyFingerprint", "isSuspended", "status"]
+    },
+    "ContactRequest": {
+      "title": "ContactRequest",
+      "description": "Contact invitation and connection between M R S IDs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fromMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "fromDisplayName": { "type": "string", "maxLength": 64 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "toMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "toDisplayName": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "blocked"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "fromUid", "fromMrsId", "toUid", "toMrsId", "status", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "One-to-one private encrypted conversation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "participantUids": { "type": "array" },
+        "participantMrsIds": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "unreadCounts": { "type": "object" },
+        "typingUsers": { "type": "array" },
+        "pinnedBy": { "type": "array" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessageSnippet": { "type": "string", "maxLength": 300 },
+        "unreadMarkBy": { "type": "array" },
+        "archivedBy": { "type": "array" },
+        "mutedBy": { "type": "array" },
+        "disappearingDurationSeconds": { "type": "number" },
+        "lastMessageSnippet": { "type": "string", "maxLength": 200 },
+        "lastMessageTimestamp": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "participantUids", "participantMrsIds", "createdAt", "updatedAt"]
+    },
+    "EncryptedMessage": {
+      "title": "EncryptedMessage",
+      "description": "End-to-end encrypted message record with reactions, voice, and edit history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "conversationId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "senderMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "recipientMrsId": { "type": "string", "maxLength": 32 },
+        "ciphertext": { "type": "string", "maxLength": 750000 },
+        "iv": { "type": "string", "maxLength": 128 },
+        "keyFingerprint": { "type": "string", "maxLength": 256 },
+        "replyToMessageId": { "type": "string", "maxLength": 128 },
+        "replyToSnippet": { "type": "string", "maxLength": 300 },
+        "hasAttachment": { "type": "boolean" },
+        "attachmentId": { "type": "string", "maxLength": 128 },
+        "isVoiceNote": { "type": "boolean" },
+        "voiceDurationSeconds": { "type": "number" },
+        "isEdited": { "type": "boolean" },
+        "editedAt": { "type": "string", "maxLength": 40 },
+        "forwarded": { "type": "boolean" },
+        "reactions": { "type": "object" },
+        "starredBy": { "type": "array" },
+        "status": { "type": "string", "enum": ["sending", "sent", "delivered", "read", "failed"] },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "deliveredAt": { "type": "string", "maxLength": 40 },
+        "readAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "deletedFor": { "type": "array" },
+        "deletedForEveryone": { "type": "boolean" }
+      },
+      "required": ["id", "conversationId", "senderUid", "senderMrsId", "recipientUid", "ciphertext", "iv", "keyFingerprint", "status", "timestamp"]
+    },
+    "EncryptedAttachment": {
+      "title": "EncryptedAttachment",
+      "description": "End-to-end encrypted file vault metadata and inline chunk",
+      "type": "object",
+      "properties": {
+        "attachmentId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "conversationId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fileNameEncrypted": { "type": "string", "maxLength": 4096 },
+        "fileType": { "type": "string", "maxLength": 128 },
+        "fileSizeBytes": { "type": "number" },
+        "encryptedPayload": { "type": "string", "maxLength": 850000 },
+        "iv": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["attachmentId", "conversationId", "senderUid", "recipientUid", "fileNameEncrypted", "fileType", "fileSizeBytes", "encryptedPayload", "iv", "createdAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "24-hour private status update with audience and viewer records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "authorMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "authorDisplayName": { "type": "string", "maxLength": 64 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 600000 },
+        "type": { "type": "string", "enum": ["text", "image", "video"] },
+        "text": { "type": "string", "maxLength": 300 },
+        "backgroundColor": { "type": "string", "maxLength": 64 },
+        "fontStyle": { "type": "string", "maxLength": 64 },
+        "mediaPayloadEncrypted": { "type": "string", "maxLength": 850000 },
+        "mediaIv": { "type": "string", "maxLength": 128 },
+        "mediaType": { "type": "string", "maxLength": 128 },
+        "viewers": { "type": "array" },
+        "audience": { "type": "string", "enum": ["all_contacts", "selected", "excluded"] },
+        "allowedUids": { "type": "array" },
+        "excludedUids": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "authorUid", "authorMrsId", "authorDisplayName", "type", "viewers", "audience", "allowedUids", "createdAt", "expiresAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time WebRTC signaling session",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "callerMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "callerName": { "type": "string", "maxLength": 64 },
+        "calleeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "calleeMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "calleeName": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["initiating", "ringing", "accepted", "rejected", "cancelled", "ended", "missed", "failed"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "callerCandidates": { "type": "array" },
+        "calleeCandidates": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "endedAt": { "type": "string", "maxLength": 40 },
+        "durationSeconds": { "type": "number" },
+        "failureReason": { "type": "string", "maxLength": 256 }
+      },
+      "required": ["callId", "callerUid", "callerMrsId", "calleeUid", "calleeMrsId", "type", "status", "createdAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Historic log entry of completed, missed, rejected, or failed WebRTC calls",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "callId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "callerMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "callerName": { "type": "string", "maxLength": 64 },
+        "calleeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "calleeMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "calleeName": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["completed", "missed", "rejected", "failed"] },
+        "durationSeconds": { "type": "number" },
+        "timestamp": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "callId", "callerUid", "calleeUid", "type", "status", "durationSeconds", "timestamp"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only user security event audit log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "eventType": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 512 },
+        "ipHint": { "type": "string", "maxLength": 64 },
+        "timestamp": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "eventType", "actorUid", "details", "timestamp"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Security incident or bug report",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "incidentRef": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "category": { "type": "string", "enum": ["suspicious_login", "harassment", "unauthorized_access", "malware_report", "other"] },
+        "reportedByMrsId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "targetMrsId": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "dismissed"] },
+        "assignedOfficer": { "type": "string", "maxLength": 64 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "resolutionNotes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "incidentRef", "category", "reportedByMrsId", "reporterUid", "status", "details", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private user account profiles"
+    },
+    "/directory/{userId}": {
+      "schema": "DirectoryProfile",
+      "description": "Public key & presence records (exact lookup only, list denied)"
+    },
+    "/contacts/{contactId}": {
+      "schema": "ContactRequest",
+      "description": "Contact requests and connections"
+    },
+    "/conversations/{conversationId}": {
+      "schema": "Conversation",
+      "description": "One-to-one conversations"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": "EncryptedMessage",
+      "description": "Encrypted conversation messages"
+    },
+    "/attachments/{attachmentId}": {
+      "schema": "EncryptedAttachment",
+      "description": "Encrypted attachment metadata and inline chunks"
+    },
+    "/calls/{callId}": {
+      "schema": "CallSession",
+      "description": "Live WebRTC call signaling sessions"
+    },
+    "/call_history/{recordId}": {
+      "schema": "CallRecord",
+      "description": "Call history records"
+    },
+    "/statuses/{statusId}": {
+      "schema": "StatusUpdate",
+      "description": "24-hour status updates"
+    },
+    "/audit_logs/{logId}": {
+      "schema": "AuditLog",
+      "description": "System security audit trail"
+    },
+    "/reports/{reportId}": {
+      "schema": "Report",
+      "description": "Security incident reports"
+    }
+  }
+}

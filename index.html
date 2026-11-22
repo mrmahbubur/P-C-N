@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>M R S — Private Communication Network</title>
+    <meta name="description" content="Production-ready private communication network featuring end-to-end encrypted messaging, authenticated private file attachments, and secure WebRTC audio and video calling." />
+    <meta property="og:title" content="M R S — Private Communication Network" />
+    <meta property="og:description" content="Production-ready private communication network featuring end-to-end encrypted messaging, authenticated private file attachments, and secure WebRTC audio and video calling." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#101C35" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="M R S" />
+    <link rel="apple-touch-icon" href="/mrs-logo/mrs-pwa-icon-192.png" />
+    <link rel="icon" type="image/png" href="/mrs-logo/mrs-favicon-512.png" />
+    <link rel="icon" type="image/svg+xml" href="/mrs-logo/mrs-logo-symbol.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script>
+      (function() {
+        try {
+          var pref = localStorage.getItem('mrs_theme') || 'system';
+          var resolved = pref === 'system'
+            ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+            : (pref === 'light' ? 'light' : 'dark');
+          document.documentElement.setAttribute('data-theme', resolved);
+        } catch (e) {}
+
+        // Suppress benign dev-server WebSocket HMR disconnections in iframe / preview container
+        var origConsoleError = console.error;
+        console.error = function() {
+          var args = Array.prototype.slice.call(arguments);
+          var text = args
+            .map(function(arg) {
+              return (arg && (arg.stack || arg.message)) || String(arg || '');
+            })
+            .join(' ');
+          if (
+            text.indexOf('WebSocket') !== -1 ||
+            text.indexOf('closed without opened') !== -1 ||
+            text.indexOf('failed to connect to websocket') !== -1 ||
+            text.indexOf('Could not reach Cloud Firestore backend') !== -1 ||
+            text.indexOf('operate in offline mode') !== -1 ||
+            (text.indexOf('[vite]') !== -1 && text.indexOf('connect') !== -1)
+          ) {
+            return;
+          }
+          origConsoleError.apply(console, args);
+        };
+
+        window.addEventListener(
+          'error',
+          function(event) {
+            var msg = (event && (event.message || (event.error && event.error.message))) || '';
+            if (
+              msg.indexOf('WebSocket') !== -1 ||
+              msg.indexOf('closed without opened') !== -1 ||
+              msg.indexOf('Could not reach Cloud Firestore backend') !== -1
+            ) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+
+        window.addEventListener(
+          'unhandledrejection',
+          function(event) {
+            var reason = event && event.reason;
+            var msg = (reason && (reason.message || reason.stack)) || String(reason || '');
+            if (
+              msg.indexOf('WebSocket') !== -1 ||
+              msg.indexOf('closed without opened') !== -1 ||
+              msg.indexOf('Could not reach Cloud Firestore backend') !== -1
+            ) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

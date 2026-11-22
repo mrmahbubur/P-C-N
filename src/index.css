@@ -1,0 +1,284 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+
+  /* Brand Colors */
+  --mrs-brand: #101C35;
+  --mrs-brand-midnight: #15233D;
+  --mrs-primary: #2563EB;
+  --mrs-primary-hover: #1D4ED8;
+  --mrs-primary-pressed: #1E40AF;
+  --mrs-primary-disabled: #93B4F5;
+  --mrs-accent: #22D3EE;
+  --mrs-white: #FFFFFF;
+
+  /* Light Theme Surfaces */
+  --mrs-background: #F4F6FA;
+  --mrs-surface: #FFFFFF;
+  --mrs-sidebar: #FFFFFF;
+  --mrs-chat-background: #F7F9FC;
+  --mrs-secondary-panel: #F8FAFC;
+
+  /* Typography */
+  --mrs-text: #172033;
+  --mrs-text-secondary: #64748B;
+  --mrs-text-muted: #94A3B8;
+  --mrs-text-disabled: #CBD5E1;
+
+  /* Borders & States */
+  --mrs-border: #E7ECF2;
+  --mrs-border-strong: #D8E0EA;
+  --mrs-hover: #F1F5F9;
+  --mrs-selected: #EAF1FF;
+  --mrs-selected-text: #1D4ED8;
+  --mrs-focus: #2563EB;
+
+  /* Secondary Button */
+  --mrs-secondary-btn-bg: #F1F5F9;
+  --mrs-secondary-btn-text: #172033;
+  --mrs-secondary-btn-border: #E2E8F0;
+
+  /* Danger Button */
+  --mrs-danger: #DC2626;
+  --mrs-danger-hover: #B91C1C;
+
+  /* Message Bubbles - Light */
+  --mrs-incoming-message: #FFFFFF;
+  --mrs-outgoing-message: #E7F0FF;
+  --mrs-incoming-text: #172033;
+  --mrs-outgoing-text: #172033;
+  --mrs-metadata: #7B8798;
+  --mrs-reply-bg: #F1F5F9;
+  --mrs-message-hover: #F8FAFC;
+  --mrs-selected-message: #EAF1FF;
+  --mrs-date-separator: #E9EEF5;
+
+  /* Message Status Indicators */
+  --mrs-status-sending: #94A3B8;
+  --mrs-status-sent: #64748B;
+  --mrs-status-delivered: #64748B;
+  --mrs-status-read: #2563EB;
+  --mrs-status-failed: #DC2626;
+  --mrs-status-edited: #64748B;
+
+  /* System Feedback */
+  --mrs-success: #16A34A;
+  --mrs-success-bg: #DCFCE7;
+  --mrs-success-text: #166534;
+  --mrs-warning: #D97706;
+  --mrs-warning-bg: #FEF3C7;
+  --mrs-warning-text: #92400E;
+  --mrs-error: #DC2626;
+  --mrs-error-bg: #FEE2E2;
+  --mrs-error-text: #991B1B;
+  --mrs-info-bg: #DBEAFE;
+  --mrs-info-text: #1E40AF;
+
+  /* Presence & Calls */
+  --mrs-online: #16A34A;
+  --mrs-away: #D97706;
+  --mrs-busy: #DC2626;
+  --mrs-offline: #94A3B8;
+  --mrs-call-accept: #16A34A;
+  --mrs-call-end: #DC2626;
+  --mrs-mic-active: #2563EB;
+  --mrs-mic-muted: #64748B;
+  --mrs-cam-active: #2563EB;
+  --mrs-cam-disabled: #64748B;
+
+  /* 24h Status Viewer */
+  --mrs-status-unseen: #2563EB;
+  --mrs-status-viewed: #CBD5E1;
+  --mrs-status-viewer-bg: #101827;
+  --mrs-status-viewer-text: #FFFFFF;
+  --mrs-status-control-bg: #253247;
+  --mrs-status-track: #64748B;
+  --mrs-status-track-active: #FFFFFF;
+
+  /* Inputs */
+  --mrs-input-bg: #FFFFFF;
+  --mrs-input-text: #172033;
+  --mrs-input-placeholder: #94A3B8;
+  --mrs-input-border: #D8E0EA;
+  --mrs-input-focus: #2563EB;
+  --mrs-input-error: #DC2626;
+
+  /* Base Typography Size */
+  --mrs-msg-font-size: 14px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Brand Colors */
+  --mrs-brand: #15233D;
+  --mrs-brand-midnight: #101C35;
+  --mrs-primary: #2563EB;
+  --mrs-primary-hover: #1D4ED8;
+  --mrs-primary-pressed: #1E40AF;
+  --mrs-primary-disabled: #3B5998;
+  --mrs-accent: #22D3EE;
+  --mrs-white: #FFFFFF;
+
+  /* Dark Theme Surfaces */
+  --mrs-background: #0B1220;
+  --mrs-surface: #111B2E;
+  --mrs-sidebar: #101827;
+  --mrs-chat-background: #0D1728;
+  --mrs-secondary-panel: #152238;
+
+  /* Typography */
+  --mrs-text: #F1F5F9;
+  --mrs-text-secondary: #A8B5C7;
+  --mrs-text-muted: #8493A8;
+  --mrs-text-disabled: #526176;
+
+  /* Borders & States */
+  --mrs-border: #263449;
+  --mrs-border-strong: #34445C;
+  --mrs-hover: #1B2940;
+  --mrs-selected: #1C3153;
+  --mrs-selected-text: #93B7FF;
+  --mrs-focus: #60A5FA;
+
+  /* Secondary Button */
+  --mrs-secondary-btn-bg: #152238;
+  --mrs-secondary-btn-text: #F1F5F9;
+  --mrs-secondary-btn-border: #34445C;
+
+  /* Danger Button */
+  --mrs-danger: #DC2626;
+  --mrs-danger-hover: #B91C1C;
+
+  /* Message Bubbles - Dark */
+  --mrs-incoming-message: #19283D;
+  --mrs-outgoing-message: #203D63;
+  --mrs-incoming-text: #E5EDF7;
+  --mrs-outgoing-text: #F1F5F9;
+  --mrs-metadata: #9AAAC0;
+  --mrs-reply-bg: #22344C;
+  --mrs-message-hover: #1C2C42;
+  --mrs-selected-message: #253F63;
+  --mrs-date-separator: #1A2A40;
+
+  /* Message Status Indicators */
+  --mrs-status-sending: #8493A8;
+  --mrs-status-sent: #A8B5C7;
+  --mrs-status-delivered: #A8B5C7;
+  --mrs-status-read: #60A5FA;
+  --mrs-status-failed: #F87171;
+  --mrs-status-edited: #A8B5C7;
+
+  /* System Feedback */
+  --mrs-success: #86EFAC;
+  --mrs-success-bg: #123524;
+  --mrs-success-text: #86EFAC;
+  --mrs-warning: #FCD34D;
+  --mrs-warning-bg: #422F12;
+  --mrs-warning-text: #FCD34D;
+  --mrs-error: #FCA5A5;
+  --mrs-error-bg: #451D24;
+  --mrs-error-text: #FCA5A5;
+  --mrs-info-bg: #172F50;
+  --mrs-info-text: #93C5FD;
+
+  /* Presence & Calls */
+  --mrs-online: #16A34A;
+  --mrs-away: #D97706;
+  --mrs-busy: #DC2626;
+  --mrs-offline: #94A3B8;
+  --mrs-call-accept: #16A34A;
+  --mrs-call-end: #DC2626;
+  --mrs-mic-active: #2563EB;
+  --mrs-mic-muted: #64748B;
+  --mrs-cam-active: #2563EB;
+  --mrs-cam-disabled: #64748B;
+
+  /* 24h Status Viewer */
+  --mrs-status-unseen: #2563EB;
+  --mrs-status-viewed: #64748B;
+  --mrs-status-viewer-bg: #101827;
+  --mrs-status-viewer-text: #FFFFFF;
+  --mrs-status-control-bg: #253247;
+  --mrs-status-track: #64748B;
+  --mrs-status-track-active: #FFFFFF;
+
+  /* Inputs */
+  --mrs-input-bg: #152238;
+  --mrs-input-text: #F1F5F9;
+  --mrs-input-placeholder: #8493A8;
+  --mrs-input-border: #34445C;
+  --mrs-input-focus: #60A5FA;
+  --mrs-input-error: #F87171;
+}
+
+[data-font-size="compact"] {
+  --mrs-msg-font-size: 13px;
+}
+
+[data-font-size="normal"] {
+  --mrs-msg-font-size: 14px;
+}
+
+[data-font-size="large"] {
+  --mrs-msg-font-size: 16px;
+}
+
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+body {
+  background-color: var(--mrs-background);
+  color: var(--mrs-text);
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Keyboard focus visibility */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--mrs-focus);
+  outline-offset: 2px;
+}
+
+/* Optional subtle chat surface tint / pattern */
+.mrs-chat-surface {
+  background-color: var(--mrs-chat-background);
+}
+
+.mrs-chat-surface-tinted {
+  background-color: var(--mrs-chat-background);
+  background-image: radial-gradient(var(--mrs-border) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.mrs-msg-text {
+  font-size: var(--mrs-msg-font-size);
+  line-height: 1.48;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--mrs-border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--mrs-text-muted);
+}

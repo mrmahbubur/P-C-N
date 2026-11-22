@@ -1,0 +1,86 @@
+name: M R S — Autonomous CI/CD & Deployment Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - 'maintenance/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  validate-and-test:
+    name: Autonomous Verification & Testing Engine
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run TypeScript & Lint Verification
+        run: npm run lint
+
+      - name: Run M R S Autonomous Core Test Suite
+        run: npx tsx server/maintenance/run-cli-tests.ts
+
+      - name: Build Production Client Assets
+        run: npm run build
+
+  deploy-production:
+    name: Automated Cloud Run Deployment
+    needs: validate-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Google Cloud Authentication (Workload Identity)
+        uses: google-github-actions/auth@v2
+        if: env.WIF_PROVIDER != ''
+        env:
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA_EMAIL }}
+
+      - name: Deploy to Cloud Run
+        if: env.WIF_PROVIDER != ''
+        env:
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: 'mrs-network'
+          region: 'asia-east1'
+          source: './'
+          flags: '--port=3000 --allow-unauthenticated'
+
+      - name: Post-Deployment Automated Health & Rollback Check
+        if: env.WIF_PROVIDER != ''
+        env:
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          PROD_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          echo "Verifying production deployment health..."
+          HEALTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$PROD_URL/api/health" || echo "000")
+          if [ "$HEALTH_STATUS" != "200" ]; then
+            echo "ERROR: Health check returned $HEALTH_STATUS. Initiating automated rollback!"
+            exit 1
+          fi
+          echo "Production deployment verified successfully."

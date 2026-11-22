@@ -1,0 +1,600 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ================= HELPERS =================
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidIsoTimestamp(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isValidStringBounds(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Check conversation membership via Master Gate parent document
+    function isConversationParticipant(conversationId) {
+      return isSignedIn()
+        && isValidId(conversationId)
+        && exists(/databases/$(database)/documents/conversations/$(conversationId))
+        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids;
+    }
+
+    // ================= SCHEMA VALIDATORS (ANTI-UPDATE-GAP) =================
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'mrsId', 'displayName', 'role', 'isSuspended',
+          'isApproved', 'publicKey', 'keyFingerprint', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'mrsId', 'displayName', 'secretCode', 'role',
+          'isSuspended', 'isApproved', 'recoveryEmail', 'isRecoveryEmailVerified',
+          'publicKey', 'keyFingerprint', 'status', 'statusMessage',
+          'avatarUrl', 'lastSeen', 'email', 'privacySettings', 'createdAt'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidStringBounds(data.mrsId, 3, 32)
+        && data.mrsId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidStringBounds(data.displayName, 1, 64)
+        && data.role in ['super_admin', 'security_admin', 'account_admin', 'officer', 'operative']
+        && data.isSuspended is bool
+        && data.isApproved is bool
+        && isValidStringBounds(data.publicKey, 1, 4096)
+        && isValidStringBounds(data.keyFingerprint, 1, 256)
+        && data.status in ['online', 'away', 'offline']
+        && isValidIsoTimestamp(data.createdAt)
+        && (!('secretCode' in data) || isValidStringBounds(data.secretCode, 0, 32))
+        && (!('recoveryEmail' in data) || isValidStringBounds(data.recoveryEmail, 0, 254))
+        && (!('isRecoveryEmailVerified' in data) || data.isRecoveryEmailVerified is bool)
+        && (!('statusMessage' in data) || isValidStringBounds(data.statusMessage, 0, 160))
+        && (!('avatarUrl' in data) || isValidStringBounds(data.avatarUrl, 0, 600000))
+        && (!('lastSeen' in data) || isValidIsoTimestamp(data.lastSeen))
+        && (!('email' in data) || isValidStringBounds(data.email, 0, 254))
+        && (!('privacySettings' in data) || data.privacySettings is map);
+    }
+
+    function isValidDirectoryProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'mrsId', 'displayName', 'role',
+          'publicKey', 'keyFingerprint', 'isSuspended', 'status'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'mrsId', 'displayName', 'secretCode', 'role',
+          'publicKey', 'keyFingerprint', 'isSuspended',
+          'status', 'statusMessage', 'avatarUrl', 'lastSeen'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidStringBounds(data.mrsId, 3, 32)
+        && data.mrsId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidStringBounds(data.displayName, 1, 64)
+        && data.role in ['super_admin', 'security_admin', 'account_admin', 'officer', 'operative']
+        && isValidStringBounds(data.publicKey, 0, 4096)
+        && isValidStringBounds(data.keyFingerprint, 0, 256)
+        && data.isSuspended is bool
+        && data.status in ['online', 'away', 'offline']
+        && (!('secretCode' in data) || isValidStringBounds(data.secretCode, 0, 32))
+        && (!('statusMessage' in data) || isValidStringBounds(data.statusMessage, 0, 160))
+        && (!('avatarUrl' in data) || isValidStringBounds(data.avatarUrl, 0, 600000))
+        && (!('lastSeen' in data) || isValidIsoTimestamp(data.lastSeen));
+    }
+
+    function isValidContactRequest(data, contactId) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromMrsId', 'toUid', 'toMrsId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fromUid', 'fromMrsId', 'fromDisplayName',
+          'toUid', 'toMrsId', 'toDisplayName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == contactId
+        && isValidId(data.id)
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && isValidStringBounds(data.fromMrsId, 3, 32)
+        && isValidStringBounds(data.toMrsId, 3, 32)
+        && data.status in ['pending', 'accepted', 'rejected', 'blocked']
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('fromDisplayName' in data) || isValidStringBounds(data.fromDisplayName, 0, 64))
+        && (!('toDisplayName' in data) || isValidStringBounds(data.toDisplayName, 0, 64));
+    }
+
+    function isValidConversation(data, conversationId) {
+      return data.keys().hasAll([
+          'id', 'participantUids', 'participantMrsIds', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'participantUids', 'participantMrsIds', 'participantNames',
+          'unreadCounts', 'typingUsers', 'pinnedBy', 'pinnedMessageId',
+          'pinnedMessageSnippet', 'unreadMarkBy', 'archivedBy', 'mutedBy',
+          'disappearingDurationSeconds', 'lastMessageSnippet',
+          'lastMessageTimestamp', 'createdAt', 'updatedAt'
+        ])
+        && data.id == conversationId
+        && isValidId(data.id)
+        && data.participantUids is list
+        && data.participantUids.size() >= 1
+        && data.participantUids.size() <= 2
+        && data.participantUids[0] is string
+        && data.participantMrsIds is list
+        && data.participantMrsIds.size() >= 1
+        && data.participantMrsIds.size() <= 2
+        && data.participantMrsIds[0] is string
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('participantNames' in data) || data.participantNames is map)
+        && (!('unreadCounts' in data) || data.unreadCounts is map)
+        && (!('typingUsers' in data) || (data.typingUsers is list && data.typingUsers.size() <= 2))
+        && (!('pinnedBy' in data) || (data.pinnedBy is list && data.pinnedBy.size() <= 2))
+        && (!('unreadMarkBy' in data) || (data.unreadMarkBy is list && data.unreadMarkBy.size() <= 2))
+        && (!('archivedBy' in data) || (data.archivedBy is list && data.archivedBy.size() <= 2))
+        && (!('mutedBy' in data) || (data.mutedBy is list && data.mutedBy.size() <= 2))
+        && (!('pinnedMessageId' in data) || isValidStringBounds(data.pinnedMessageId, 0, 128))
+        && (!('pinnedMessageSnippet' in data) || isValidStringBounds(data.pinnedMessageSnippet, 0, 300))
+        && (!('disappearingDurationSeconds' in data) || (data.disappearingDurationSeconds is number && data.disappearingDurationSeconds >= 0))
+        && (!('lastMessageSnippet' in data) || isValidStringBounds(data.lastMessageSnippet, 0, 200))
+        && (!('lastMessageTimestamp' in data) || isValidIsoTimestamp(data.lastMessageTimestamp));
+    }
+
+    function isValidEncryptedMessage(data, conversationId, messageId) {
+      return data.keys().hasAll([
+          'id', 'conversationId', 'senderUid', 'senderMrsId',
+          'recipientUid', 'ciphertext', 'iv', 'keyFingerprint', 'status', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id', 'conversationId', 'senderUid', 'senderMrsId',
+          'recipientUid', 'recipientMrsId', 'ciphertext', 'iv', 'keyFingerprint',
+          'replyToMessageId', 'replyToSnippet', 'hasAttachment', 'attachmentId',
+          'isVoiceNote', 'voiceDurationSeconds', 'isEdited', 'editedAt',
+          'forwarded', 'reactions', 'starredBy', 'status', 'timestamp',
+          'deliveredAt', 'readAt', 'expiresAt', 'deletedFor', 'deletedForEveryone'
+        ])
+        && data.id == messageId
+        && data.conversationId == conversationId
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && isValidId(data.recipientUid)
+        && isValidStringBounds(data.senderMrsId, 3, 32)
+        && (!('recipientMrsId' in data) || isValidStringBounds(data.recipientMrsId, 0, 32))
+        && isValidStringBounds(data.ciphertext, 0, 750000)
+        && isValidStringBounds(data.iv, 1, 128)
+        && isValidStringBounds(data.keyFingerprint, 1, 256)
+        && data.status in ['sending', 'sent', 'delivered', 'read', 'failed']
+        && isValidIsoTimestamp(data.timestamp)
+        && (!('replyToMessageId' in data) || isValidStringBounds(data.replyToMessageId, 0, 128))
+        && (!('replyToSnippet' in data) || isValidStringBounds(data.replyToSnippet, 0, 300))
+        && (!('hasAttachment' in data) || data.hasAttachment is bool)
+        && (!('attachmentId' in data) || isValidStringBounds(data.attachmentId, 0, 128))
+        && (!('isVoiceNote' in data) || data.isVoiceNote is bool)
+        && (!('voiceDurationSeconds' in data) || (data.voiceDurationSeconds is number && data.voiceDurationSeconds >= 0 && data.voiceDurationSeconds <= 600))
+        && (!('isEdited' in data) || data.isEdited is bool)
+        && (!('editedAt' in data) || isValidIsoTimestamp(data.editedAt))
+        && (!('forwarded' in data) || data.forwarded is bool)
+        && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 10))
+        && (!('starredBy' in data) || (data.starredBy is list && data.starredBy.size() <= 2))
+        && (!('deliveredAt' in data) || isValidIsoTimestamp(data.deliveredAt))
+        && (!('readAt' in data) || isValidIsoTimestamp(data.readAt))
+        && (!('expiresAt' in data) || isValidIsoTimestamp(data.expiresAt))
+        && (!('deletedFor' in data) || (data.deletedFor is list && data.deletedFor.size() <= 2))
+        && (!('deletedForEveryone' in data) || data.deletedForEveryone is bool);
+    }
+
+    function isValidAttachment(data, attachmentId) {
+      return data.keys().hasAll([
+          'attachmentId', 'conversationId', 'senderUid', 'recipientUid',
+          'fileNameEncrypted', 'fileType', 'fileSizeBytes', 'encryptedPayload',
+          'iv', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'attachmentId', 'conversationId', 'senderUid', 'recipientUid',
+          'fileNameEncrypted', 'fileType', 'fileSizeBytes', 'encryptedPayload',
+          'iv', 'createdAt'
+        ])
+        && data.attachmentId == attachmentId
+        && isValidId(data.attachmentId)
+        && isValidId(data.conversationId)
+        && isValidId(data.senderUid)
+        && isValidId(data.recipientUid)
+        && isValidStringBounds(data.fileNameEncrypted, 1, 4096)
+        && isValidStringBounds(data.fileType, 1, 128)
+        && data.fileSizeBytes is number
+        && data.fileSizeBytes >= 0
+        && data.fileSizeBytes <= 26214400
+        && isValidStringBounds(data.encryptedPayload, 1, 850000)
+        && isValidStringBounds(data.iv, 1, 128)
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    function isValidStatusUpdate(data, statusId) {
+      return data.keys().hasAll([
+          'id', 'authorUid', 'authorMrsId', 'authorDisplayName',
+          'type', 'viewers', 'audience', 'allowedUids', 'createdAt', 'expiresAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'authorMrsId', 'authorDisplayName', 'authorAvatarUrl',
+          'type', 'text', 'backgroundColor', 'fontStyle',
+          'mediaPayloadEncrypted', 'mediaIv', 'mediaType',
+          'viewers', 'audience', 'allowedUids', 'excludedUids',
+          'createdAt', 'expiresAt'
+        ])
+        && data.id == statusId
+        && isValidId(data.id)
+        && isValidId(data.authorUid)
+        && isValidStringBounds(data.authorMrsId, 3, 32)
+        && isValidStringBounds(data.authorDisplayName, 1, 64)
+        && data.type in ['text', 'image', 'video']
+        && data.audience in ['all_contacts', 'selected', 'excluded']
+        && data.viewers is list
+        && data.viewers.size() <= 200
+        && data.allowedUids is list
+        && data.allowedUids.size() <= 200
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.expiresAt)
+        && (!('authorAvatarUrl' in data) || isValidStringBounds(data.authorAvatarUrl, 0, 600000))
+        && (!('text' in data) || isValidStringBounds(data.text, 0, 300))
+        && (!('backgroundColor' in data) || isValidStringBounds(data.backgroundColor, 0, 64))
+        && (!('fontStyle' in data) || isValidStringBounds(data.fontStyle, 0, 64))
+        && (!('mediaPayloadEncrypted' in data) || isValidStringBounds(data.mediaPayloadEncrypted, 0, 850000))
+        && (!('mediaIv' in data) || isValidStringBounds(data.mediaIv, 0, 128))
+        && (!('mediaType' in data) || isValidStringBounds(data.mediaType, 0, 128))
+        && (!('excludedUids' in data) || (data.excludedUids is list && data.excludedUids.size() <= 200));
+    }
+
+    function isValidCallSession(data, callId) {
+      return data.keys().hasAll([
+          'callId', 'callerUid', 'callerMrsId', 'calleeUid',
+          'calleeMrsId', 'type', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'callId', 'callerUid', 'callerMrsId', 'callerName',
+          'calleeUid', 'calleeMrsId', 'calleeName',
+          'type', 'status', 'offer', 'answer',
+          'callerCandidates', 'calleeCandidates',
+          'createdAt', 'endedAt', 'durationSeconds', 'failureReason'
+        ])
+        && data.callId == callId
+        && isValidId(data.callId)
+        && isValidId(data.callerUid)
+        && isValidId(data.calleeUid)
+        && isValidStringBounds(data.callerMrsId, 3, 32)
+        && isValidStringBounds(data.calleeMrsId, 3, 32)
+        && data.type in ['audio', 'video']
+        && data.status in ['initiating', 'ringing', 'accepted', 'rejected', 'cancelled', 'ended', 'missed', 'failed']
+        && isValidIsoTimestamp(data.createdAt)
+        && (!('callerName' in data) || isValidStringBounds(data.callerName, 0, 64))
+        && (!('calleeName' in data) || isValidStringBounds(data.calleeName, 0, 64))
+        && (!('offer' in data) || data.offer is map)
+        && (!('answer' in data) || data.answer is map)
+        && (!('callerCandidates' in data) || (data.callerCandidates is list && data.callerCandidates.size() <= 100))
+        && (!('calleeCandidates' in data) || (data.calleeCandidates is list && data.calleeCandidates.size() <= 100))
+        && (!('endedAt' in data) || isValidIsoTimestamp(data.endedAt))
+        && (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400))
+        && (!('failureReason' in data) || isValidStringBounds(data.failureReason, 0, 256));
+    }
+
+    function isValidCallRecord(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'callId', 'callerUid', 'calleeUid', 'type', 'status', 'durationSeconds', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id', 'callId', 'callerUid', 'callerMrsId', 'callerName',
+          'calleeUid', 'calleeMrsId', 'calleeName',
+          'type', 'status', 'durationSeconds', 'timestamp'
+        ])
+        && data.id == recordId
+        && isValidId(data.id)
+        && isValidId(data.callId)
+        && isValidId(data.callerUid)
+        && isValidId(data.calleeUid)
+        && data.type in ['audio', 'video']
+        && data.status in ['completed', 'missed', 'rejected', 'failed']
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 86400
+        && isValidIsoTimestamp(data.timestamp)
+        && (!('callerMrsId' in data) || isValidStringBounds(data.callerMrsId, 0, 32))
+        && (!('callerName' in data) || isValidStringBounds(data.callerName, 0, 64))
+        && (!('calleeMrsId' in data) || isValidStringBounds(data.calleeMrsId, 0, 32))
+        && (!('calleeName' in data) || isValidStringBounds(data.calleeName, 0, 64));
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'eventType', 'actorUid', 'details', 'timestamp'])
+        && data.keys().hasOnly(['id', 'eventType', 'actorUid', 'targetUid', 'details', 'ipHint', 'timestamp'])
+        && data.id == logId
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && isValidStringBounds(data.eventType, 2, 64)
+        && isValidStringBounds(data.details, 1, 512)
+        && isValidIsoTimestamp(data.timestamp)
+        && (!('targetUid' in data) || isValidStringBounds(data.targetUid, 0, 128))
+        && (!('ipHint' in data) || isValidStringBounds(data.ipHint, 0, 64));
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll([
+          'id', 'incidentRef', 'category', 'reportedByMrsId',
+          'reporterUid', 'status', 'details', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentRef', 'category', 'reportedByMrsId', 'reporterUid',
+          'targetMrsId', 'status', 'assignedOfficer', 'details',
+          'resolutionNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.id == reportId
+        && isValidId(data.id)
+        && isValidId(data.reporterUid)
+        && isValidStringBounds(data.incidentRef, 3, 64)
+        && data.category in ['suspicious_login', 'harassment', 'unauthorized_access', 'malware_report', 'other']
+        && isValidStringBounds(data.reportedByMrsId, 3, 32)
+        && data.status in ['open', 'investigating', 'resolved', 'dismissed']
+        && isValidStringBounds(data.details, 1, 2000)
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('targetMrsId' in data) || isValidStringBounds(data.targetMrsId, 0, 32))
+        && (!('assignedOfficer' in data) || isValidStringBounds(data.assignedOfficer, 0, 64))
+        && (!('resolutionNotes' in data) || isValidStringBounds(data.resolutionNotes, 0, 1000));
+    }
+
+    // ================= COLLECTION RULES =================
+
+    // Boot connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Private user profiles (owner-only, PII isolated, immutable privilege fields)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && request.resource.data.role == 'operative'
+        && request.resource.data.isSuspended == false
+        && isValidUserProfile(request.resource.data, userId);
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'recoveryEmail', 'isRecoveryEmailVerified',
+          'publicKey', 'keyFingerprint', 'status', 'statusMessage',
+          'avatarUrl', 'lastSeen', 'privacySettings', 'secretCode'
+        ])
+        && isValidUserProfile(request.resource.data, userId);
+      allow delete: if false;
+    }
+
+    // Peer public-key & presence lookup ONLY by exact UID (ZERO list / bulk scraping)
+    match /directory/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && request.resource.data.role == 'operative'
+        && request.resource.data.isSuspended == false
+        && isValidDirectoryProfile(request.resource.data, userId);
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'publicKey', 'keyFingerprint',
+          'status', 'statusMessage', 'avatarUrl', 'lastSeen', 'secretCode'
+        ])
+        && isValidDirectoryProfile(request.resource.data, userId);
+      allow delete: if false;
+    }
+
+    // Contacts & invitations
+    match /contacts/{contactId} {
+      allow list: if isSignedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow get: if isValidId(contactId)
+        && isSignedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isValidId(contactId)
+        && isSignedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && isValidContactRequest(request.resource.data, contactId);
+      allow update: if isValidId(contactId)
+        && isSignedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && isValidContactRequest(request.resource.data, contactId);
+      allow delete: if isValidId(contactId)
+        && isSignedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    // 1-to-1 Conversations + Master Gate Messages subcollection
+    match /conversations/{conversationId} {
+      allow list: if isSignedIn()
+        && (request.auth.uid in resource.data.participantUids);
+      allow get: if isValidId(conversationId)
+        && isSignedIn()
+        && (request.auth.uid in resource.data.participantUids);
+      allow create: if isValidId(conversationId)
+        && isSignedIn()
+        && (request.auth.uid in request.resource.data.participantUids)
+        && isValidConversation(request.resource.data, conversationId);
+      allow update: if isValidId(conversationId)
+        && isSignedIn()
+        && (request.auth.uid in resource.data.participantUids)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'participantNames', 'unreadCounts', 'typingUsers',
+          'pinnedBy', 'pinnedMessageId', 'pinnedMessageSnippet',
+          'unreadMarkBy', 'archivedBy', 'mutedBy',
+          'disappearingDurationSeconds', 'lastMessageSnippet',
+          'lastMessageTimestamp', 'updatedAt'
+        ])
+        && isValidConversation(request.resource.data, conversationId);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow list: if isConversationParticipant(conversationId);
+        allow get: if isValidId(messageId) && isConversationParticipant(conversationId);
+        allow create: if isValidId(messageId)
+          && isConversationParticipant(conversationId)
+          && request.resource.data.senderUid == request.auth.uid
+          && isValidEncryptedMessage(request.resource.data, conversationId, messageId);
+        // Tier 1: Sender may edit ciphertext or deleteForEveryone; Tier 2: Participant may update status, receipts, reactions, stars, deletedFor
+        allow update: if isValidId(messageId)
+          && isConversationParticipant(conversationId)
+          && (
+            (
+              resource.data.senderUid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'ciphertext', 'iv', 'isEdited', 'editedAt', 'deletedForEveryone'
+              ])
+            )
+            ||
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'deliveredAt', 'readAt', 'reactions', 'starredBy', 'deletedFor'
+              ])
+            )
+          )
+          && isValidEncryptedMessage(request.resource.data, conversationId, messageId);
+        allow delete: if false;
+      }
+    }
+
+    // Encrypted vault attachment metadata
+    match /attachments/{attachmentId} {
+      allow list: if isSignedIn()
+        && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+      allow get: if isValidId(attachmentId)
+        && isSignedIn()
+        && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+      allow create: if isValidId(attachmentId)
+        && isSignedIn()
+        && request.resource.data.senderUid == request.auth.uid
+        && isValidAttachment(request.resource.data, attachmentId);
+      allow update, delete: if false;
+    }
+
+    // Live WebRTC call signaling sessions
+    match /calls/{callId} {
+      allow list: if isSignedIn()
+        && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow get: if isValidId(callId)
+        && isSignedIn()
+        && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow create: if isValidId(callId)
+        && isSignedIn()
+        && request.resource.data.callerUid == request.auth.uid
+        && isValidCallSession(request.resource.data, callId);
+      allow update: if isValidId(callId)
+        && isSignedIn()
+        && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'offer', 'answer', 'callerCandidates',
+          'calleeCandidates', 'endedAt', 'durationSeconds', 'failureReason'
+        ])
+        && isValidCallSession(request.resource.data, callId);
+      allow delete: if false;
+    }
+
+    // Call history logs
+    match /call_history/{recordId} {
+      allow list: if isSignedIn()
+        && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow get: if isValidId(recordId)
+        && isSignedIn()
+        && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow create: if isValidId(recordId)
+        && isSignedIn()
+        && (request.resource.data.callerUid == request.auth.uid || request.resource.data.calleeUid == request.auth.uid)
+        && isValidCallRecord(request.resource.data, recordId);
+      allow update: if false;
+      allow delete: if isValidId(recordId)
+        && isSignedIn()
+        && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+    }
+
+    // 24-hour status updates
+    match /statuses/{statusId} {
+      allow list: if isSignedIn()
+        && (
+          resource.data.authorUid == request.auth.uid
+          || (resource.data.allowedUids is list && request.auth.uid in resource.data.allowedUids)
+        );
+      allow get: if isValidId(statusId)
+        && isSignedIn()
+        && (
+          resource.data.authorUid == request.auth.uid
+          || (resource.data.allowedUids is list && request.auth.uid in resource.data.allowedUids)
+        );
+      allow create: if isValidId(statusId)
+        && isSignedIn()
+        && request.resource.data.authorUid == request.auth.uid
+        && isValidStatusUpdate(request.resource.data, statusId);
+      // Viewer Tier can ONLY append view receipt; Author Tier can update audience/text
+      allow update: if isValidId(statusId)
+        && isSignedIn()
+        && (
+          (
+            resource.data.allowedUids is list
+            && request.auth.uid in resource.data.allowedUids
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewers'])
+          )
+          ||
+          (
+            resource.data.authorUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'text', 'audience', 'allowedUids', 'excludedUids', 'viewers'
+            ])
+          )
+        )
+        && isValidStatusUpdate(request.resource.data, statusId);
+      allow delete: if isValidId(statusId)
+        && isSignedIn()
+        && resource.data.authorUid == request.auth.uid;
+    }
+
+    // Append-only user audit trail
+    match /audit_logs/{logId} {
+      allow list: if isSignedIn() && resource.data.actorUid == request.auth.uid;
+      allow get: if isValidId(logId) && isSignedIn() && resource.data.actorUid == request.auth.uid;
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && request.resource.data.actorUid == request.auth.uid
+        && isValidAuditLog(request.resource.data, logId);
+      allow update, delete: if false;
+    }
+
+    // Security & issue reports (reporter-scoped)
+    match /reports/{reportId} {
+      allow list: if isSignedIn() && resource.data.reporterUid == request.auth.uid;
+      allow get: if isValidId(reportId) && isSignedIn() && resource.data.reporterUid == request.auth.uid;
+      allow create: if isValidId(reportId)
+        && isSignedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.status == 'open'
+        && isValidReport(request.resource.data, reportId);
+      allow update, delete: if false;
+    }
+  }
+}

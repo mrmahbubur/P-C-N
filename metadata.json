@@ -1,0 +1,9 @@
+{
+  "name": "M R S — Private Communication Network",
+  "description": "Production-ready private communication network featuring end-to-end encrypted messaging, authenticated private file attachments, and secure WebRTC audio and video calling.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
