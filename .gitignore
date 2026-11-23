@@ -3,9 +3,15 @@ build/
 dist/
 dev-dist/
 coverage/
+.nyc_output/
 .DS_Store
+Thumbs.db
 *.log
+*.tmp
+tmp/
 *.tsbuildinfo
+.vscode/
+.idea/
 .env*
 !.env.example
 data/*

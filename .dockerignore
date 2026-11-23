@@ -1,6 +1,8 @@
 node_modules
 .git
 .github
+.vscode
+.idea
 .env
 .env.*
 !.env.example
@@ -8,11 +10,16 @@ dist
 dev-dist
 build
 coverage
+.nyc_output
 data/*
 !data/.gitkeep
 *.log
+*.tmp
+tmp
 *.tsbuildinfo
 .DS_Store
+Thumbs.db
 .firebase
+DRAFT_firestore.rules
 playwright-report
 test-results

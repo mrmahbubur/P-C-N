@@ -1594,6 +1594,7 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
   const httpServer = http.createServer(app);
   httpServer.on('upgrade', (_req, socket) => {
+    socket.write('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n');
     socket.destroy();
   });
 
@@ -1654,6 +1655,12 @@ export function injectQuery(url) {
 }
 export class ErrorOverlay extends HTMLElement {}
 `);
+    });
+
+    app.get('/@vite/env', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send('export {};\n');
     });
 
     app.use(vite.middlewares);

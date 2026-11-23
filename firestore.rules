@@ -10,7 +10,20 @@ service cloud.firestore {
     // ================= HELPERS =================
 
     function isSignedIn() {
-      return request.auth != null && request.auth.uid != null;
+      return request.auth != null
+        && request.auth.uid is string
+        && request.auth.uid.size() > 0
+        && request.auth.token != null
+        && request.auth.token.firebase != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && (
+          request.auth.token.email_verified == true
+          || (
+            request.auth.token.email is string
+            && request.auth.token.email.matches('^.+@mrs\\.internal$')
+            && request.auth.token.firebase.sign_in_provider == 'password'
+          )
+        );
     }
 
     function isOwner(uid) {
@@ -379,6 +392,12 @@ service cloud.firestore {
         && isValidUserProfile(request.resource.data, userId);
       allow update: if isValidId(userId)
         && isOwner(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.mrsId == resource.data.mrsId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.isSuspended == resource.data.isSuspended
+        && request.resource.data.isApproved == resource.data.isApproved
+        && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'displayName', 'recoveryEmail', 'isRecoveryEmailVerified',
           'publicKey', 'keyFingerprint', 'status', 'statusMessage',
@@ -399,6 +418,10 @@ service cloud.firestore {
         && isValidDirectoryProfile(request.resource.data, userId);
       allow update: if isValidId(userId)
         && isOwner(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.mrsId == resource.data.mrsId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.isSuspended == resource.data.isSuspended
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'displayName', 'publicKey', 'keyFingerprint',
           'status', 'statusMessage', 'avatarUrl', 'lastSeen', 'secretCode'
@@ -421,6 +444,9 @@ service cloud.firestore {
       allow update: if isValidId(contactId)
         && isSignedIn()
         && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)
+        && request.resource.data.fromUid == resource.data.fromUid
+        && request.resource.data.toUid == resource.data.toUid
+        && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
         && isValidContactRequest(request.resource.data, contactId);
       allow delete: if isValidId(contactId)
@@ -442,6 +468,9 @@ service cloud.firestore {
       allow update: if isValidId(conversationId)
         && isSignedIn()
         && (request.auth.uid in resource.data.participantUids)
+        && request.resource.data.participantUids == resource.data.participantUids
+        && request.resource.data.participantMrsIds == resource.data.participantMrsIds
+        && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'participantNames', 'unreadCounts', 'typingUsers',
           'pinnedBy', 'pinnedMessageId', 'pinnedMessageSnippet',
@@ -464,9 +493,14 @@ service cloud.firestore {
         allow update: if isValidId(messageId)
           && isSignedIn()
           && isValidEncryptedMessage(request.resource.data, conversationId, messageId)
+          && request.resource.data.senderUid == resource.data.senderUid
+          && request.resource.data.recipientUid == resource.data.recipientUid
+          && request.resource.data.conversationId == resource.data.conversationId
+          && request.resource.data.timestamp == resource.data.timestamp
           && (
             (
               resource.data.senderUid == request.auth.uid
+              && (!('deletedForEveryone' in resource.data) || resource.data.deletedForEveryone == false)
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                 'ciphertext', 'iv', 'isEdited', 'editedAt', 'deletedForEveryone'
               ])
@@ -497,7 +531,7 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Live WebRTC call signaling sessions
+    // Live WebRTC call signaling sessions (with terminal state locking)
     match /calls/{callId} {
       allow list: if isSignedIn()
         && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
@@ -511,6 +545,11 @@ service cloud.firestore {
       allow update: if isValidId(callId)
         && isSignedIn()
         && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid)
+        && !(resource.data.status in ['ended', 'rejected', 'cancelled', 'missed', 'failed'])
+        && request.resource.data.callerUid == resource.data.callerUid
+        && request.resource.data.calleeUid == resource.data.calleeUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.type == resource.data.type
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'offer', 'answer', 'callerCandidates',
           'calleeCandidates', 'endedAt', 'durationSeconds', 'failureReason'
@@ -556,6 +595,11 @@ service cloud.firestore {
       // Viewer Tier can ONLY append view receipt; Author Tier can update audience/text
       allow update: if isValidId(statusId)
         && isSignedIn()
+        && request.resource.data.authorUid == resource.data.authorUid
+        && request.resource.data.authorMrsId == resource.data.authorMrsId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.expiresAt == resource.data.expiresAt
+        && request.resource.data.type == resource.data.type
         && (
           (
             resource.data.allowedUids is list

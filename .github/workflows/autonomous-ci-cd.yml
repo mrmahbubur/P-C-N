@@ -10,10 +10,15 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: mrs-pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   validate-and-test:
     name: Autonomous Verification & Testing Engine
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Source Code
@@ -25,8 +30,13 @@ jobs:
           node-version: 22
           cache: 'npm'
 
-      - name: Install Dependencies
-        run: npm ci --legacy-peer-deps
+      - name: Install Dependencies (with Retry)
+        run: |
+          for attempt in 1 2 3; do
+            npm ci --legacy-peer-deps && break
+            echo "Install attempt $attempt failed; retrying in 5s..."
+            sleep 5
+          done
 
       - name: Run TypeScript & Lint Verification
         run: npm run lint
@@ -45,6 +55,7 @@ jobs:
     needs: validate-and-test
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     permissions:
       contents: 'read'
@@ -83,9 +94,14 @@ jobs:
           PROD_URL: ${{ steps.deploy.outputs.url }}
         run: |
           echo "Verifying production deployment health at $PROD_URL/api/health..."
-          HEALTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 5 --retry-delay 3 "$PROD_URL/api/health" || echo "000")
-          if [ "$HEALTH_STATUS" != "200" ]; then
-            echo "ERROR: Health check returned $HEALTH_STATUS. Initiating automated rollback check!"
-            exit 1
-          fi
-          echo "Production deployment verified successfully."
+          for attempt in 1 2 3 4 5; do
+            BODY=$(curl -fsS --max-time 10 "$PROD_URL/api/health" 2>/dev/null || true)
+            if echo "$BODY" | grep -q '"status":"online"'; then
+              echo "Production deployment verified successfully on attempt $attempt."
+              exit 0
+            fi
+            echo "Health check attempt $attempt pending; retrying in 5s..."
+            sleep 5
+          done
+          echo "ERROR: Production health check failed after retries!"
+          exit 1

@@ -47,6 +47,7 @@ export class ErrorOverlay extends HTMLElement {}
 `;
 
 const VIRTUAL_NO_WS_CLIENT_ID = '\0mrs-no-ws-vite-client';
+const VIRTUAL_NO_WS_ENV_ID = '\0mrs-no-ws-vite-env';
 
 function disableHmrClientWebSocketPlugin(): Plugin {
   return {
@@ -62,11 +63,17 @@ function disableHmrClientWebSocketPlugin(): Plugin {
       ) {
         return VIRTUAL_NO_WS_CLIENT_ID;
       }
+      if (cleanId === '/@vite/env' || cleanId === '@vite/env') {
+        return VIRTUAL_NO_WS_ENV_ID;
+      }
       return null;
     },
     load(id) {
       if (id === VIRTUAL_NO_WS_CLIENT_ID) {
         return NO_WS_VITE_CLIENT;
+      }
+      if (id === VIRTUAL_NO_WS_ENV_ID) {
+        return 'export {};\n';
       }
       return null;
     },
@@ -82,6 +89,13 @@ function disableHmrClientWebSocketPlugin(): Plugin {
           res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
           res.setHeader('Cache-Control', 'no-store');
           res.end(NO_WS_VITE_CLIENT);
+          return;
+        }
+        if (cleanUrl === '/@vite/env') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end('export {};\n');
           return;
         }
         next();
