@@ -24,6 +24,7 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/server.ts ./server.ts
+COPY --from=builder /app/src/index.css ./src/index.css
 
 RUN mkdir -p /app/data/attachments && chown -R node:node /app
 

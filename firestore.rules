@@ -9,6 +9,13 @@ service cloud.firestore {
 
     // ================= HELPERS =================
 
+    function isValidEmail(val) {
+      return val is string
+        && val.size() >= 3
+        && val.size() <= 254
+        && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
     function isSignedIn() {
       return request.auth != null
         && request.auth.uid is string
@@ -17,9 +24,12 @@ service cloud.firestore {
         && request.auth.token.firebase != null
         && request.auth.token.firebase.sign_in_provider != 'anonymous'
         && (
-          request.auth.token.email_verified == true
+          (
+            request.auth.token.email_verified == true
+            && isValidEmail(request.auth.token.email)
+          )
           || (
-            request.auth.token.email is string
+            isValidEmail(request.auth.token.email)
             && request.auth.token.email.matches('^.+@mrs\\.internal$')
             && request.auth.token.firebase.sign_in_provider == 'password'
           )
@@ -79,12 +89,12 @@ service cloud.firestore {
         && data.status in ['online', 'away', 'offline']
         && isValidIsoTimestamp(data.createdAt)
         && (!('secretCode' in data) || isValidStringBounds(data.secretCode, 0, 32))
-        && (!('recoveryEmail' in data) || isValidStringBounds(data.recoveryEmail, 0, 254))
+        && (!('recoveryEmail' in data) || data.recoveryEmail == '' || isValidEmail(data.recoveryEmail))
         && (!('isRecoveryEmailVerified' in data) || data.isRecoveryEmailVerified is bool)
         && (!('statusMessage' in data) || isValidStringBounds(data.statusMessage, 0, 160))
         && (!('avatarUrl' in data) || isValidStringBounds(data.avatarUrl, 0, 600000))
         && (!('lastSeen' in data) || isValidIsoTimestamp(data.lastSeen))
-        && (!('email' in data) || isValidStringBounds(data.email, 0, 254))
+        && (!('email' in data) || data.email == '' || isValidEmail(data.email))
         && (!('privacySettings' in data) || data.privacySettings is map);
     }
 
