@@ -12,7 +12,7 @@
         "role": { "type": "string", "enum": ["super_admin", "security_admin", "account_admin", "officer", "operative"] },
         "isSuspended": { "type": "boolean" },
         "isApproved": { "type": "boolean" },
-        "recoveryEmail": { "type": "string", "maxLength": 254 },
+        "recoveryEmail": { "type": "string", "maxLength": 254, "pattern": "^(|[^\\s@]+@[^\\s@]+\\.[^\\s@]+)$" },
         "isRecoveryEmailVerified": { "type": "boolean" },
         "publicKey": { "type": "string", "maxLength": 4096 },
         "keyFingerprint": { "type": "string", "maxLength": 256 },
@@ -20,7 +20,7 @@
         "statusMessage": { "type": "string", "maxLength": 160 },
         "avatarUrl": { "type": "string", "maxLength": 600000 },
         "lastSeen": { "type": "string", "maxLength": 40 },
-        "email": { "type": "string", "maxLength": 254 },
+        "email": { "type": "string", "maxLength": 254, "pattern": "^(|[^\\s@]+@[^\\s@]+\\.[^\\s@]+)$" },
         "privacySettings": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 40 }
       },
