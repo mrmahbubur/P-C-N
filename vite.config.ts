@@ -46,10 +46,30 @@ export function injectQuery(url) {
 export class ErrorOverlay extends HTMLElement {}
 `;
 
+const VIRTUAL_NO_WS_CLIENT_ID = '\0mrs-no-ws-vite-client';
+
 function disableHmrClientWebSocketPlugin(): Plugin {
   return {
     name: 'mrs-no-hmr-websocket',
     enforce: 'pre',
+    resolveId(id) {
+      const cleanId = id.split('?')[0];
+      if (
+        cleanId === '/@vite/client' ||
+        cleanId === '/@vite/client.mjs' ||
+        cleanId === '@vite/client' ||
+        cleanId.endsWith('/vite/dist/client/client.mjs')
+      ) {
+        return VIRTUAL_NO_WS_CLIENT_ID;
+      }
+      return null;
+    },
+    load(id) {
+      if (id === VIRTUAL_NO_WS_CLIENT_ID) {
+        return NO_WS_VITE_CLIENT;
+      }
+      return null;
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const cleanUrl = (req.url || '').split('?')[0];

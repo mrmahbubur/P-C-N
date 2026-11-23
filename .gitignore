@@ -5,7 +5,14 @@ dev-dist/
 coverage/
 .DS_Store
 *.log
+*.tsbuildinfo
 .env*
 !.env.example
-data/*.json
+data/*
 !data/.gitkeep
+.firebase/
+firebase-debug.log
+firestore-debug.log
+DRAFT_firestore.rules
+playwright-report/
+test-results/

@@ -456,12 +456,14 @@ service cloud.firestore {
         allow list: if isConversationParticipant(conversationId);
         allow get: if isValidId(messageId) && isConversationParticipant(conversationId);
         allow create: if isValidId(messageId)
-          && isConversationParticipant(conversationId)
+          && isSignedIn()
           && request.resource.data.senderUid == request.auth.uid
-          && isValidEncryptedMessage(request.resource.data, conversationId, messageId);
+          && isValidEncryptedMessage(request.resource.data, conversationId, messageId)
+          && isConversationParticipant(conversationId);
         // Tier 1: Sender may edit ciphertext or deleteForEveryone; Tier 2: Participant may update status, receipts, reactions, stars, deletedFor
         allow update: if isValidId(messageId)
-          && isConversationParticipant(conversationId)
+          && isSignedIn()
+          && isValidEncryptedMessage(request.resource.data, conversationId, messageId)
           && (
             (
               resource.data.senderUid == request.auth.uid
@@ -476,7 +478,7 @@ service cloud.firestore {
               ])
             )
           )
-          && isValidEncryptedMessage(request.resource.data, conversationId, messageId);
+          && isConversationParticipant(conversationId);
         allow delete: if false;
       }
     }

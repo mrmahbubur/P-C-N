@@ -1593,6 +1593,9 @@ app.get('/api/attachments/:id', requireAuth, (req: AuthedRequest, res) => {
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
   const httpServer = http.createServer(app);
+  httpServer.on('upgrade', (_req, socket) => {
+    socket.destroy();
+  });
 
   if (!isProduction) {
     const { createServer } = await import('vite');
@@ -1601,6 +1604,7 @@ async function startServer() {
         middlewareMode: true,
         hmr: false,
         ws: false,
+        watch: null,
       },
       appType: 'spa',
     });
