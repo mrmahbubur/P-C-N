@@ -523,6 +523,11 @@ app.post('/api/auth/register', (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
   }
 
+  const trimmedRecoveryEmail = typeof recoveryEmail === 'string' ? recoveryEmail.trim() : '';
+  if (trimmedRecoveryEmail && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedRecoveryEmail) || trimmedRecoveryEmail.length > 254)) {
+    return res.status(400).json({ error: 'Please provide a valid recovery email address (max 254 characters).' });
+  }
+
   if (confirmPassword && password !== confirmPassword) {
     return res.status(400).json({ error: 'Password confirmation does not match.' });
   }
@@ -721,8 +726,12 @@ app.post('/api/auth/sync-profile', requireAuth, (req: AuthedRequest, res) => {
     account.statusMessage = statusMessage.trim().slice(0, 160);
   }
   if (typeof recoveryEmail === 'string') {
-    account.recoveryEmail = recoveryEmail.trim() || undefined;
-    account.isRecoveryEmailVerified = Boolean(recoveryEmail.trim());
+    const trimmedRecovery = recoveryEmail.trim();
+    if (trimmedRecovery && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedRecovery) || trimmedRecovery.length > 254)) {
+      return res.status(400).json({ error: 'Please provide a valid recovery email address (max 254 characters).' });
+    }
+    account.recoveryEmail = trimmedRecovery || undefined;
+    account.isRecoveryEmailVerified = Boolean(trimmedRecovery);
   }
   if (privacySettings && typeof privacySettings === 'object') {
     account.privacySettings = privacySettings;

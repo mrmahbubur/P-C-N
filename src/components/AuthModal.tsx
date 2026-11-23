@@ -255,6 +255,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthenticated }) => {
       return;
     }
 
+    const trimmedRecovery = regRecoveryEmail.trim();
+    if (trimmedRecovery && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedRecovery) || trimmedRecovery.length > 254)) {
+      setErrorMsg('Please enter a valid recovery email address (max 254 characters).');
+      return;
+    }
+
     if (!regAcceptTerms) {
       setErrorMsg('You must accept the private communication network policy.');
       return;

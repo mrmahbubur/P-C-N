@@ -447,22 +447,38 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
 
     try {
       const trimmed = recoveryEmailInput.trim();
+      if (trimmed && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) || trimmed.length > 254)) {
+        setRecoveryFeedback({
+          type: 'error',
+          text: 'Please enter a valid email address (max 254 characters).',
+        });
+        setIsSavingRecovery(false);
+        return;
+      }
+
       const updated: MRSUser = {
         ...currentUser,
         recoveryEmail: trimmed,
         isRecoveryEmailVerified: Boolean(trimmed),
       };
       await saveUserProfile(updated);
-      await apiFetch('/api/auth/sync-profile', {
+      const syncRes = await apiFetch('/api/auth/sync-profile', {
         method: 'POST',
         body: JSON.stringify({ recoveryEmail: trimmed }),
       });
+      if (!syncRes.ok) {
+        const errData = await syncRes.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to update recovery email.');
+      }
       persistSessionUserCopy(updated);
       onUserUpdated?.(updated);
       setRecoveryFeedback({ type: 'success', text: 'Recovery address updated.' });
       setTimeout(() => setRecoveryFeedback(null), 3000);
-    } catch {
-      setRecoveryFeedback({ type: 'error', text: 'Failed to update recovery email.' });
+    } catch (err) {
+      setRecoveryFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update recovery email.',
+      });
     } finally {
       setIsSavingRecovery(false);
     }
