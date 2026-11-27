@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import path from 'path';
@@ -216,6 +217,11 @@ function verifyPasswordStrict(rawPassword: string, account: StoredAccount): bool
 }
 
 function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
+  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
+  if (envPublic && envPrivate) {
+    return { publicKey: envPublic, privateKey: envPrivate };
+  }
   const existing = readJsonFile<{ publicKey: string; privateKey: string } | null>(VAPID_FILE, null);
   if (existing?.publicKey && existing?.privateKey) {
     return existing;
@@ -226,7 +232,8 @@ function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
 }
 
 const vapidKeys = loadOrCreateVapidKeys();
-webpush.setVapidDetails('mailto:security@mrs.internal', vapidKeys.publicKey, vapidKeys.privateKey);
+const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:security@mrs.internal';
+webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
 
 // Persistent sessions map
 const activeSessions = new Map<string, StoredSession>();
