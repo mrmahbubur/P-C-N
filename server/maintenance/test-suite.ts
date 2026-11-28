@@ -8,6 +8,7 @@ import {
   validateAndNormalizeVapidSubject,
   resolveVapidSubject,
   isValidVapidKeyFormat,
+  verifyVapidKeyPairMatch,
   initializeVapid,
   checkVapidContract,
 } from '../vapid';
@@ -688,11 +689,18 @@ async function testVapidEnvConfiguration(): Promise<SingleTestResult> {
   const tmpVapidFile = path.join(tmpDir, 'vapid.json');
   try {
     const keys = webpush.generateVAPIDKeys();
+    const otherKeys = webpush.generateVAPIDKeys();
     if (!isValidVapidKeyFormat(keys.publicKey, 'public') || !isValidVapidKeyFormat(keys.privateKey, 'private')) {
       throw new Error('Generated P-256 VAPID keys failed base64url length/format validation');
     }
     if (isValidVapidKeyFormat('not+valid/base64url=', 'public')) {
       throw new Error('Invalid non-base64url key was unexpectedly accepted');
+    }
+    if (!verifyVapidKeyPairMatch(keys.publicKey, keys.privateKey)) {
+      throw new Error('Matching generated VAPID keypair failed ECDH verification');
+    }
+    if (verifyVapidKeyPairMatch(keys.publicKey, otherKeys.privateKey)) {
+      throw new Error('Mismatched VAPID public/private keypair was unexpectedly accepted');
     }
 
     const envState = initializeVapid(
@@ -706,6 +714,19 @@ async function testVapidEnvConfiguration(): Promise<SingleTestResult> {
     );
     if (envState.keySource !== 'env' || envState.subject !== 'mailto:security@mrs.internal' || envState.warnings.length > 0) {
       throw new Error('Env VAPID configuration did not apply cleanly');
+    }
+
+    const mismatchedEnvState = initializeVapid(
+      tmpVapidFile,
+      {
+        VAPID_SUBJECT: 'mailto:security@mrs.internal',
+        VAPID_PUBLIC_KEY: keys.publicKey,
+        VAPID_PRIVATE_KEY: otherKeys.privateKey,
+      } as NodeJS.ProcessEnv,
+      false
+    );
+    if (mismatchedEnvState.keySource === 'env' || mismatchedEnvState.warnings.length === 0) {
+      throw new Error('Mismatched VAPID env keypair should emit warning and fall back safely');
     }
 
     const partialEnvState = initializeVapid(
@@ -745,6 +766,7 @@ async function testVapidAutomatedHealthCheck(): Promise<SingleTestResult> {
   const tmpVapidFile = path.join(tmpDir, 'vapid.json');
   try {
     const keys = webpush.generateVAPIDKeys();
+    const otherKeys = webpush.generateVAPIDKeys();
     const cleanEnv = {
       VAPID_SUBJECT: 'mailto:security@mrs.internal',
       VAPID_PUBLIC_KEY: keys.publicKey,
@@ -758,6 +780,15 @@ async function testVapidAutomatedHealthCheck(): Promise<SingleTestResult> {
     }
     if (JSON.stringify(healthyReport).includes(keys.privateKey)) {
       throw new Error('VAPID health check report leaked private key material');
+    }
+
+    const mismatchedReport = checkVapidContract(
+      tmpVapidFile,
+      { ...cleanState, privateKey: otherKeys.privateKey },
+      cleanEnv
+    );
+    if (mismatchedReport.valid || mismatchedReport.status !== 'unhealthy') {
+      throw new Error('Expected unhealthy contract report for mismatched VAPID keypair');
     }
 
     const systemReport = await runSystemHealthChecks();

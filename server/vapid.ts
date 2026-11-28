@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import * as webpush from 'web-push';
@@ -181,6 +182,27 @@ export function isValidVapidKeyFormat(key: string, kind: 'public' | 'private'): 
   }
 }
 
+/**
+ * Cryptographically verifies that a VAPID public/private keypair belongs to the same P-256 curve key.
+ */
+export function verifyVapidKeyPairMatch(publicKey: string, privateKey: string): boolean {
+  if (!isValidVapidKeyFormat(publicKey, 'public') || !isValidVapidKeyFormat(privateKey, 'private')) {
+    return false;
+  }
+  try {
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.setPrivateKey(Buffer.from(stripSurroundingQuotes(privateKey), 'base64url'));
+    const derivedPublic = ecdh.getPublicKey();
+    const expectedPublic = Buffer.from(stripSurroundingQuotes(publicKey), 'base64url');
+    return (
+      derivedPublic.length === expectedPublic.length &&
+      crypto.timingSafeEqual(derivedPublic, expectedPublic)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function readLocalVapidFile(filePath: string): { publicKey: string; privateKey: string } | null {
   try {
     if (!fs.existsSync(filePath)) return null;
@@ -232,12 +254,12 @@ export function initializeVapid(
   let keySource: VapidConfigState['keySource'] = 'generated-local';
 
   if (envPublic && envPrivate) {
-    if (isValidVapidKeyFormat(envPublic, 'public') && isValidVapidKeyFormat(envPrivate, 'private')) {
+    if (verifyVapidKeyPairMatch(envPublic, envPrivate)) {
       publicKey = envPublic;
       privateKey = envPrivate;
       keySource = 'env';
     } else {
-      const msg = 'Configured VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY failed P-256 base64url format validation.';
+      const msg = 'Configured VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY failed P-256 keypair verification.';
       warnings.push(msg);
       console.warn(`[WebPush] ${msg} Falling back to local VAPID store.`);
     }
@@ -331,6 +353,7 @@ export function checkVapidContract(
   const subjectCheck = validateAndNormalizeVapidSubject(targetState.subject);
   const pubOk = isValidVapidKeyFormat(targetState.publicKey, 'public');
   const privOk = isValidVapidKeyFormat(targetState.privateKey, 'private');
+  const pairMatch = pubOk && privOk && verifyVapidKeyPairMatch(targetState.publicKey, targetState.privateKey);
 
   // Check if environment variables had partial or invalid values even when targetState was already initialized
   const rawEnvSubject = stripSurroundingQuotes(env.VAPID_SUBJECT || '');
@@ -347,10 +370,14 @@ export function checkVapidContract(
     if (!warnings.includes(msg)) warnings.push(msg);
   }
 
-  if (!subjectCheck.valid || !pubOk || !privOk) {
+  if (!subjectCheck.valid || !pubOk || !privOk || !pairMatch) {
     const reason =
       subjectCheck.reason ||
-      (!pubOk ? 'Invalid VAPID public key format.' : 'Invalid VAPID private key format.');
+      (!pubOk
+        ? 'Invalid VAPID public key format.'
+        : !privOk
+          ? 'Invalid VAPID private key format.'
+          : 'VAPID public and private keys do not form a valid P-256 keypair.');
     return {
       status: 'unhealthy',
       valid: false,

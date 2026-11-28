@@ -3,6 +3,7 @@ import path from 'path';
 import {
   validateAndNormalizeVapidSubject,
   isValidVapidKeyFormat,
+  verifyVapidKeyPairMatch,
   checkVapidContract,
 } from '../vapid';
 
@@ -25,8 +26,15 @@ function main() {
     process.exit(1);
   }
 
-  if (pub && (!isValidVapidKeyFormat(pub, 'public') || !isValidVapidKeyFormat(priv, 'private'))) {
-    console.error('[VAPID CI Check] VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY failed P-256 base64url validation.');
+  if (
+    pub &&
+    (!isValidVapidKeyFormat(pub, 'public') ||
+      !isValidVapidKeyFormat(priv, 'private') ||
+      !verifyVapidKeyPairMatch(pub, priv))
+  ) {
+    console.error(
+      '[VAPID CI Check] VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY failed P-256 format or keypair pairing validation.'
+    );
     process.exit(1);
   }
 
