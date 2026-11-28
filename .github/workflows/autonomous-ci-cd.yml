@@ -45,7 +45,18 @@ jobs:
         run: npx eslint firestore.rules
 
       - name: Run M R S Autonomous Core Test Suite
+        env:
+          VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT || 'mailto:security@mrs.internal' }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
         run: npx tsx server/maintenance/run-cli-tests.ts
+
+      - name: Verify VAPID Subject & CI/CD Configuration Contract
+        env:
+          VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT || 'mailto:security@mrs.internal' }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+        run: npx tsx server/maintenance/check-vapid.ts
 
       - name: Build Production Client Assets
         run: npm run build
@@ -100,12 +111,12 @@ jobs:
           echo "Verifying production deployment health at $PROD_URL/api/health..."
           for attempt in 1 2 3 4 5; do
             BODY=$(curl -fsS --max-time 10 "$PROD_URL/api/health" 2>/dev/null || true)
-            if echo "$BODY" | grep -q '"status":"online"'; then
-              echo "Production deployment verified successfully on attempt $attempt."
+            if echo "$BODY" | grep -q '"status":"online"' && echo "$BODY" | grep -q '"ready":true'; then
+              echo "Production deployment & VAPID health contract verified successfully on attempt $attempt."
               exit 0
             fi
             echo "Health check attempt $attempt pending; retrying in 5s..."
             sleep 5
           done
-          echo "ERROR: Production health check failed after retries!"
+          echo "ERROR: Production health check or VAPID readiness verification failed after retries!"
           exit 1

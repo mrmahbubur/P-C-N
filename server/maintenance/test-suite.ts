@@ -1,8 +1,17 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import * as webpush from 'web-push';
 import { SingleTestResult, TestSuiteSummary } from './types';
+import {
+  validateAndNormalizeVapidSubject,
+  resolveVapidSubject,
+  isValidVapidKeyFormat,
+  initializeVapid,
+  checkVapidContract,
+} from '../vapid';
+import { runSystemHealthChecks } from './monitor';
 
 export async function runAutomatedTestSuite(): Promise<TestSuiteSummary> {
   const startTime = Date.now();
@@ -39,7 +48,9 @@ export async function runAutomatedTestSuite(): Promise<TestSuiteSummary> {
   // ================= 7. SECURITY & DESIGN TOKEN INTEGRITY =================
   results.push(await testPbkdf2TimingSafeVerification());
   results.push(await testAtomicCallAcceptAndTimeout());
+  results.push(await testVapidSubjectValidation());
   results.push(await testVapidEnvConfiguration());
+  results.push(await testVapidAutomatedHealthCheck());
   results.push(await testMrsColorTokensCompleteness());
 
   // ================= 8. SYSTEM HEALTH & LATENCY =================
@@ -610,29 +621,169 @@ async function testAtomicCallAcceptAndTimeout(): Promise<SingleTestResult> {
   }
 }
 
-async function testVapidEnvConfiguration(): Promise<SingleTestResult> {
+async function testVapidSubjectValidation(): Promise<SingleTestResult> {
   const start = Date.now();
   try {
-    const keys = webpush.generateVAPIDKeys();
-    const subject = 'mailto:security@mrs.internal';
-    if (!keys.publicKey || !keys.privateKey || !subject.startsWith('mailto:')) {
-      throw new Error('Generated VAPID credentials or subject format invalid');
+    const bareEmail = validateAndNormalizeVapidSubject('ops@mrs.internal');
+    if (!bareEmail.valid || bareEmail.normalized !== 'mailto:ops@mrs.internal' || bareEmail.scheme !== 'mailto') {
+      throw new Error('Bare email should normalize cleanly to mailto:');
     }
-    webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
+
+    const upperScheme = validateAndNormalizeVapidSubject(' "MAILTO:Admin@Mrs.Internal" ');
+    if (!upperScheme.valid || upperScheme.normalized !== 'mailto:Admin@Mrs.Internal') {
+      throw new Error('Quoted/uppercase mailto scheme should normalize cleanly');
+    }
+
+    const httpsUrl = validateAndNormalizeVapidSubject('https://mrs-network.example.com');
+    if (!httpsUrl.valid || httpsUrl.scheme !== 'https') {
+      throw new Error('Valid https:// VAPID subject should be accepted');
+    }
+
+    const invalidCases = [
+      '',
+      'http://insecure.example.com',
+      'mailto:not-an-email',
+      'mailto:',
+      'https://user:pass@example.com',
+      'https://localhost-invalid',
+      'javascript:alert(1)',
+      'random-string',
+    ];
+    for (const candidate of invalidCases) {
+      if (validateAndNormalizeVapidSubject(candidate).valid) {
+        throw new Error(`Invalid VAPID subject "${candidate}" was unexpectedly accepted`);
+      }
+    }
+
+    const fallbackToAppUrl = resolveVapidSubject('http://bad-subject.test', 'https://mrs-prod.run.app');
+    if (fallbackToAppUrl.source !== 'app-url-fallback' || !fallbackToAppUrl.warning) {
+      throw new Error('Invalid VAPID_SUBJECT should fall back to valid https:// APP_URL with warning');
+    }
+
+    const fallbackToDefault = resolveVapidSubject('mailto:bad', 'http://local-only');
+    if (fallbackToDefault.source !== 'default-fallback' || fallbackToDefault.subject !== 'mailto:security@mrs.internal') {
+      throw new Error('Should fall back to mailto:security@mrs.internal when no valid subject/APP_URL exists');
+    }
+
     return {
       module: 'Health',
-      testName: 'Web Push VAPID Environment Keypair & Subject Contract',
+      testName: 'VAPID Subject RFC 8292 Validation & Normalization',
       passed: true,
       durationMs: Date.now() - start,
     };
   } catch (err: any) {
     return {
       module: 'Health',
-      testName: 'Web Push VAPID Environment Keypair & Subject Contract',
+      testName: 'VAPID Subject RFC 8292 Validation & Normalization',
       passed: false,
       durationMs: Date.now() - start,
       error: err.message,
     };
+  }
+}
+
+async function testVapidEnvConfiguration(): Promise<SingleTestResult> {
+  const start = Date.now();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrs-vapid-test-'));
+  const tmpVapidFile = path.join(tmpDir, 'vapid.json');
+  try {
+    const keys = webpush.generateVAPIDKeys();
+    if (!isValidVapidKeyFormat(keys.publicKey, 'public') || !isValidVapidKeyFormat(keys.privateKey, 'private')) {
+      throw new Error('Generated P-256 VAPID keys failed base64url length/format validation');
+    }
+    if (isValidVapidKeyFormat('not+valid/base64url=', 'public')) {
+      throw new Error('Invalid non-base64url key was unexpectedly accepted');
+    }
+
+    const envState = initializeVapid(
+      tmpVapidFile,
+      {
+        VAPID_SUBJECT: 'security@mrs.internal',
+        VAPID_PUBLIC_KEY: keys.publicKey,
+        VAPID_PRIVATE_KEY: keys.privateKey,
+      } as NodeJS.ProcessEnv,
+      false
+    );
+    if (envState.keySource !== 'env' || envState.subject !== 'mailto:security@mrs.internal' || envState.warnings.length > 0) {
+      throw new Error('Env VAPID configuration did not apply cleanly');
+    }
+
+    const partialEnvState = initializeVapid(
+      tmpVapidFile,
+      {
+        VAPID_SUBJECT: 'mailto:security@mrs.internal',
+        VAPID_PUBLIC_KEY: keys.publicKey,
+      } as NodeJS.ProcessEnv,
+      false
+    );
+    if (partialEnvState.keySource === 'env' || partialEnvState.warnings.length === 0) {
+      throw new Error('Partial VAPID env configuration should emit a warning and fall back safely');
+    }
+
+    return {
+      module: 'Health',
+      testName: 'Web Push VAPID Environment Keypair & Partial-Key Safeguard',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Health',
+      testName: 'Web Push VAPID Environment Keypair & Partial-Key Safeguard',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function testVapidAutomatedHealthCheck(): Promise<SingleTestResult> {
+  const start = Date.now();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrs-vapid-health-'));
+  const tmpVapidFile = path.join(tmpDir, 'vapid.json');
+  try {
+    const keys = webpush.generateVAPIDKeys();
+    const cleanEnv = {
+      VAPID_SUBJECT: 'mailto:security@mrs.internal',
+      VAPID_PUBLIC_KEY: keys.publicKey,
+      VAPID_PRIVATE_KEY: keys.privateKey,
+    } as NodeJS.ProcessEnv;
+
+    const cleanState = initializeVapid(tmpVapidFile, cleanEnv, false);
+    const healthyReport = checkVapidContract(tmpVapidFile, cleanState, cleanEnv);
+    if (!healthyReport.valid || healthyReport.status !== 'healthy' || !healthyReport.publicKeyPrefix) {
+      throw new Error(`Expected healthy VAPID contract report, got ${healthyReport.status}: ${healthyReport.error || ''}`);
+    }
+    if (JSON.stringify(healthyReport).includes(keys.privateKey)) {
+      throw new Error('VAPID health check report leaked private key material');
+    }
+
+    const systemReport = await runSystemHealthChecks();
+    const vapidCheck = systemReport.checks.find(
+      (c) => c.service === 'Web Push (VAPID) Configuration Contract'
+    );
+    if (!vapidCheck || vapidCheck.status === 'unhealthy') {
+      throw new Error('System health report missing or failing Web Push (VAPID) Configuration Contract check');
+    }
+
+    return {
+      module: 'Health',
+      testName: 'Automated VAPID Configuration Contract Health Check',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Health',
+      testName: 'Automated VAPID Configuration Contract Health Check',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 

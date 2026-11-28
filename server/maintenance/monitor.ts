@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { SystemHealthReport, HealthCheckResult, ErrorLogEntry } from './types';
+import { checkVapidContract, getActiveVapidState } from '../vapid';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -134,7 +135,39 @@ export async function runSystemHealthChecks(): Promise<SystemHealthReport> {
     });
   }
 
-  // 4. Memory & Resource Consumption Check
+  // 4. Web Push (VAPID) Configuration Contract Check
+  const startVapid = Date.now();
+  try {
+    const vapidReport = checkVapidContract(
+      path.join(DATA_DIR, 'vapid.json'),
+      getActiveVapidState()
+    );
+    checks.push({
+      service: 'Web Push (VAPID) Configuration Contract',
+      status: vapidReport.status,
+      latencyMs: Date.now() - startVapid,
+      message:
+        vapidReport.error ||
+        (vapidReport.warnings.length > 0 ? vapidReport.warnings.join(' ') : undefined),
+      details: {
+        valid: vapidReport.valid,
+        subject: vapidReport.subject,
+        subjectType: vapidReport.subjectType,
+        subjectSource: vapidReport.subjectSource,
+        keySource: vapidReport.keySource,
+        publicKeyPrefix: vapidReport.publicKeyPrefix,
+      },
+    });
+  } catch (err: any) {
+    checks.push({
+      service: 'Web Push (VAPID) Configuration Contract',
+      status: 'unhealthy',
+      latencyMs: Date.now() - startVapid,
+      message: err?.message || 'Failed to verify VAPID configuration contract',
+    });
+  }
+
+  // 5. Memory & Resource Consumption Check
   const memory = process.memoryUsage();
   const heapUsedMb = Math.round(memory.heapUsed / 1024 / 1024);
   const isMemoryHealthy = heapUsedMb < 512; // 512 MB alert threshold
