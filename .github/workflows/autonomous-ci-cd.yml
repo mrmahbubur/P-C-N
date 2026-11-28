@@ -84,7 +84,11 @@ jobs:
           service: 'mrs-network'
           region: 'asia-east1'
           source: './'
-          env_vars: 'NODE_ENV=production'
+          env_vars: |
+            NODE_ENV=production
+            VAPID_SUBJECT=${{ vars.VAPID_SUBJECT || 'mailto:security@mrs.internal' }}
+            VAPID_PUBLIC_KEY=${{ secrets.VAPID_PUBLIC_KEY }}
+            VAPID_PRIVATE_KEY=${{ secrets.VAPID_PRIVATE_KEY }}
           flags: '--port=3000 --allow-unauthenticated'
 
       - name: Post-Deployment Automated Health & Rollback Check

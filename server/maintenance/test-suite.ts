@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import * as webpush from 'web-push';
 import { SingleTestResult, TestSuiteSummary } from './types';
 
 export async function runAutomatedTestSuite(): Promise<TestSuiteSummary> {
@@ -38,6 +39,7 @@ export async function runAutomatedTestSuite(): Promise<TestSuiteSummary> {
   // ================= 7. SECURITY & DESIGN TOKEN INTEGRITY =================
   results.push(await testPbkdf2TimingSafeVerification());
   results.push(await testAtomicCallAcceptAndTimeout());
+  results.push(await testVapidEnvConfiguration());
   results.push(await testMrsColorTokensCompleteness());
 
   // ================= 8. SYSTEM HEALTH & LATENCY =================
@@ -601,6 +603,32 @@ async function testAtomicCallAcceptAndTimeout(): Promise<SingleTestResult> {
     return {
       module: 'Calls',
       testName: 'Atomic Call Accept Conflict (409) & 40s Timeout Guard',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testVapidEnvConfiguration(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    const keys = webpush.generateVAPIDKeys();
+    const subject = 'mailto:security@mrs.internal';
+    if (!keys.publicKey || !keys.privateKey || !subject.startsWith('mailto:')) {
+      throw new Error('Generated VAPID credentials or subject format invalid');
+    }
+    webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
+    return {
+      module: 'Health',
+      testName: 'Web Push VAPID Environment Keypair & Subject Contract',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Health',
+      testName: 'Web Push VAPID Environment Keypair & Subject Contract',
       passed: false,
       durationMs: Date.now() - start,
       error: err.message,

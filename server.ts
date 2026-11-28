@@ -216,11 +216,32 @@ function verifyPasswordStrict(rawPassword: string, account: StoredAccount): bool
   return check(rawPassword) || (rawPassword.trim() !== rawPassword && check(rawPassword.trim()));
 }
 
+function resolveVapidSubject(rawSubject?: string): string {
+  const candidate = (rawSubject || '').trim();
+  if (candidate) {
+    if (candidate.startsWith('mailto:') || candidate.startsWith('https://')) {
+      return candidate;
+    }
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+      return `mailto:${candidate}`;
+    }
+    console.warn(`[WebPush] Invalid VAPID_SUBJECT "${candidate}" (must start with mailto: or https://). Using fallback.`);
+  }
+  const appUrl = (process.env.APP_URL || '').trim();
+  if (appUrl.startsWith('https://')) {
+    return appUrl;
+  }
+  return 'mailto:security@mrs.internal';
+}
+
 function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
   const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
   if (envPublic && envPrivate) {
     return { publicKey: envPublic, privateKey: envPrivate };
+  }
+  if (envPublic || envPrivate) {
+    console.warn('[WebPush] Both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be set together; falling back to local VAPID store.');
   }
   const existing = readJsonFile<{ publicKey: string; privateKey: string } | null>(VAPID_FILE, null);
   if (existing?.publicKey && existing?.privateKey) {
@@ -231,9 +252,16 @@ function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
   return generated;
 }
 
-const vapidKeys = loadOrCreateVapidKeys();
-const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:security@mrs.internal';
-webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+let vapidKeys = loadOrCreateVapidKeys();
+const vapidSubject = resolveVapidSubject(process.env.VAPID_SUBJECT);
+try {
+  webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+} catch (err) {
+  console.warn('[WebPush] Failed to apply configured VAPID keys; regenerating safe fallback keys:', err);
+  vapidKeys = webpush.generateVAPIDKeys();
+  writeJsonFile(VAPID_FILE, vapidKeys);
+  webpush.setVapidDetails('mailto:security@mrs.internal', vapidKeys.publicKey, vapidKeys.privateKey);
+}
 
 // Persistent sessions map
 const activeSessions = new Map<string, StoredSession>();
