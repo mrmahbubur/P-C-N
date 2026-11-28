@@ -211,8 +211,7 @@ function readLocalVapidFile(filePath: string): { publicKey: string; privateKey: 
       parsed &&
       typeof parsed.publicKey === 'string' &&
       typeof parsed.privateKey === 'string' &&
-      isValidVapidKeyFormat(parsed.publicKey, 'public') &&
-      isValidVapidKeyFormat(parsed.privateKey, 'private')
+      verifyVapidKeyPairMatch(parsed.publicKey, parsed.privateKey)
     ) {
       return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
     }

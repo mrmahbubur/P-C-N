@@ -741,6 +741,24 @@ async function testVapidEnvConfiguration(): Promise<SingleTestResult> {
       throw new Error('Partial VAPID env configuration should emit a warning and fall back safely');
     }
 
+    // Write a mismatched keypair into local vapid.json and verify initializeVapid rejects and regenerates it
+    fs.writeFileSync(
+      tmpVapidFile,
+      JSON.stringify({ publicKey: keys.publicKey, privateKey: otherKeys.privateKey }),
+      'utf8'
+    );
+    const repairedLocalState = initializeVapid(
+      tmpVapidFile,
+      { VAPID_SUBJECT: 'mailto:security@mrs.internal' } as NodeJS.ProcessEnv,
+      false
+    );
+    if (
+      repairedLocalState.keySource !== 'generated-local' ||
+      !verifyVapidKeyPairMatch(repairedLocalState.publicKey, repairedLocalState.privateKey)
+    ) {
+      throw new Error('Mismatched local vapid.json should be rejected and replaced with a matching keypair');
+    }
+
     return {
       module: 'Health',
       testName: 'Web Push VAPID Environment Keypair & Partial-Key Safeguard',
