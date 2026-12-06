@@ -49,14 +49,14 @@ jobs:
           VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT || 'mailto:security@mrs.internal' }}
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
-        run: npx tsx server/maintenance/run-cli-tests.ts
+        run: npm test
 
       - name: Verify VAPID Subject & CI/CD Configuration Contract
         env:
           VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT || 'mailto:security@mrs.internal' }}
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
-        run: npx tsx server/maintenance/check-vapid.ts
+        run: npm run check:vapid
 
       - name: Build Production Client Assets
         run: npm run build
@@ -68,6 +68,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    env:
+      HAS_GCP_WIF: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && secrets.GCP_DEPLOY_SA_EMAIL != '' }}
+
     permissions:
       contents: 'read'
       id-token: 'write'
@@ -77,19 +80,15 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Google Cloud Authentication (Workload Identity)
+        if: env.HAS_GCP_WIF == 'true'
         uses: google-github-actions/auth@v2
-        if: env.WIF_PROVIDER != ''
-        env:
-          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_DEPLOY_SA_EMAIL }}
 
       - name: Deploy to Cloud Run
         id: deploy
-        if: env.WIF_PROVIDER != ''
-        env:
-          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        if: env.HAS_GCP_WIF == 'true'
         uses: google-github-actions/deploy-cloudrun@v2
         with:
           service: 'mrs-network'
@@ -103,9 +102,8 @@ jobs:
           flags: '--port=3000 --allow-unauthenticated'
 
       - name: Post-Deployment Automated Health & Rollback Check
-        if: env.WIF_PROVIDER != ''
+        if: env.HAS_GCP_WIF == 'true'
         env:
-          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           PROD_URL: ${{ steps.deploy.outputs.url }}
         run: |
           echo "Verifying production deployment health at $PROD_URL/api/health..."
