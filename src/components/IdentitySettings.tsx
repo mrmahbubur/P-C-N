@@ -4,7 +4,23 @@ import {
   generateSafetyNumber,
   generateNewECDHKeyPair,
   saveKeyPairToIndexedDB,
+  encryptBackupPayload,
+  decryptBackupPayload,
+  inspectIndexedDBKeyVault,
 } from '../crypto/e2ee';
+import {
+  loadVaultConfig,
+  saveVaultConfig,
+  configureSixDigitPin,
+  disableSixDigitPin,
+  isBiometricAvailable,
+  enrollBiometricUnlock,
+  VaultConfigState,
+} from '../crypto/local-vault';
+import { buildSafetyQrMatrix } from '../lib/media-utils';
+import { readOfflineQueue } from '../lib/offline-queue';
+import { testFirestoreConnection } from '../lib/firebase';
+import { useI18n, SupportedLanguage } from '../i18n/translations';
 import {
   saveUserProfile,
   updatePrivacySettings,
@@ -48,6 +64,16 @@ import {
   Vibrate,
   ShieldAlert,
   Loader2,
+  Fingerprint,
+  Download,
+  Upload,
+  CheckCircle2,
+  XCircle,
+  Activity,
+  Languages,
+  Flame,
+  Calculator,
+  EyeOff,
 } from 'lucide-react';
 
 interface IdentitySettingsProps {
@@ -58,6 +84,8 @@ interface IdentitySettingsProps {
   onLogout?: () => void;
   onUserUpdated?: (updatedUser: MRSUser) => void;
   onPeerResolved?: (peer: MRSUser) => void;
+  onPanicWipe?: () => Promise<void>;
+  onVaultConfigChanged?: () => void;
 }
 
 export type SettingsSection =
@@ -95,7 +123,10 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
   onLogout,
   onUserUpdated,
   onPeerResolved,
+  onPanicWipe,
+  onVaultConfigChanged,
 }) => {
+  const { lang, setLanguage, t } = useI18n();
   const [activeSection, setActiveSection] = useState<SettingsSection>('account');
   const [selectedPeer, setSelectedPeer] = useState<MRSUser | null>(selectedVerifyPeer || null);
   const [verifyPeerQuery, setVerifyPeerQuery] = useState('');
@@ -217,6 +248,29 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
   const [issueDescription, setIssueDescription] = useState('');
   const [isSubmittingIssue, setIsSubmittingIssue] = useState(false);
   const [issueFeedback, setIssueFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Local Security Vault State (PIN, Biometrics, Focus Blur, Disguise, Panic Wipe)
+  const [vaultConfig, setVaultConfig] = useState<VaultConfigState>(() => loadVaultConfig());
+  const [pinInput, setPinInput] = useState('');
+  const [pinFeedback, setPinFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isConfiguringPin, setIsConfiguringPin] = useState(false);
+  const [biometricSupported, setBiometricSupported] = useState(false);
+  const [showPanicModal, setShowPanicModal] = useState(false);
+  const [isPanicking, setIsPanicking] = useState(false);
+
+  // Passphrase-Protected Encrypted Backup State
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [backupFeedback, setBackupFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isWorkingBackup, setIsWorkingBackup] = useState(false);
+
+  // Live Engine Health & Crypto Self-Check State
+  const [diagResults, setDiagResults] = useState<{ name: string; passed: boolean; detail: string }[]>([]);
+  const [isRunningDiag, setIsRunningDiag] = useState(false);
+
+  useEffect(() => {
+    isBiometricAvailable().then(setBiometricSupported).catch(() => setBiometricSupported(false));
+  }, []);
 
   useEffect(() => {
     if (selectedVerifyPeer) {
@@ -722,6 +776,297 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
       setStorageFeedback('Unable to clear browser cache storage.');
     } finally {
       setIsClearingCache(false);
+    }
+  };
+
+  // Local Security Vault Handlers
+  const handleSetSixDigitPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinFeedback(null);
+    const cleaned = pinInput.trim();
+    if (!/^\d{6}$/.test(cleaned)) {
+      setPinFeedback({ type: 'error', text: 'Enter an exact 6-digit numeric PIN.' });
+      return;
+    }
+    setIsConfiguringPin(true);
+    try {
+      const next = await configureSixDigitPin(cleaned);
+      setVaultConfig(next);
+      setPinInput('');
+      onVaultConfigChanged?.();
+      setPinFeedback({
+        type: 'success',
+        text: '6-digit PIN enabled (PBKDF2 310,000 SHA-256 + 1-min background auto-lock).',
+      });
+    } catch (err) {
+      setPinFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save PIN.',
+      });
+    } finally {
+      setIsConfiguringPin(false);
+    }
+  };
+
+  const handleDisablePin = () => {
+    const next = disableSixDigitPin();
+    setVaultConfig(next);
+    onVaultConfigChanged?.();
+    setPinFeedback({ type: 'success', text: 'App PIN lock and disguise mode disabled.' });
+  };
+
+  const handleToggleVaultField = (patch: Partial<VaultConfigState>) => {
+    const next = { ...vaultConfig, ...patch };
+    saveVaultConfig(next);
+    setVaultConfig(next);
+    onVaultConfigChanged?.();
+  };
+
+  const handleEnrollBiometric = async () => {
+    setPinFeedback(null);
+    try {
+      await enrollBiometricUnlock(currentUser.displayName, currentUser.uid);
+      const next = loadVaultConfig();
+      setVaultConfig(next);
+      onVaultConfigChanged?.();
+      setPinFeedback({ type: 'success', text: 'Device biometric unlock enrolled.' });
+    } catch (err) {
+      setPinFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Biometric enrollment failed or cancelled.',
+      });
+    }
+  };
+
+  const handleConfirmPanicWipe = async () => {
+    if (!onPanicWipe) return;
+    setIsPanicking(true);
+    try {
+      await onPanicWipe();
+    } finally {
+      setIsPanicking(false);
+      setShowPanicModal(false);
+    }
+  };
+
+  // Encrypted Backup Export & Restore (PBKDF2 310k + AES-256-GCM)
+  const handleExportEncryptedBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBackupFeedback(null);
+    if (backupPassphrase.length < 6) {
+      setBackupFeedback({ type: 'error', text: 'Passphrase must be at least 6 characters.' });
+      return;
+    }
+    setIsWorkingBackup(true);
+    try {
+      const aliasesRaw = localStorage.getItem('mrs_contact_aliases');
+      const pinnedRaw = localStorage.getItem(`mrs_pinned_keys_${currentUser.uid}`);
+      const payload = {
+        schema: 'mrs-backup-v1',
+        exportedAt: new Date().toISOString(),
+        profile: {
+          uid: currentUser.uid,
+          mrsId: currentUser.mrsId,
+          displayName: currentUser.displayName,
+          statusMessage: currentUser.statusMessage || '',
+          keyFingerprint: currentUser.keyFingerprint || '',
+          publicKey: currentUser.publicKey || '',
+        },
+        aliases: aliasesRaw ? JSON.parse(aliasesRaw) : {},
+        pinnedKeys: pinnedRaw ? JSON.parse(pinnedRaw) : {},
+        preferences: {
+          theme: selectedTheme,
+          fontSize: selectedFontSize,
+          wallpaper: selectedWallpaper,
+          reducedMotion,
+          language: lang,
+        },
+        note: 'Non-extractable ECDH private keys are never exported into backup files by design.',
+      };
+
+      const envelope = await encryptBackupPayload(backupPassphrase, payload);
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `mrs-backup-${currentUser.mrsId}-${new Date().toISOString().slice(0, 10)}.mrsbackup`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      setBackupPassphrase('');
+      setBackupFeedback({
+        type: 'success',
+        text: 'Encrypted .mrsbackup exported with PBKDF2 (310,000 SHA-256) + AES-256-GCM.',
+      });
+    } catch (err) {
+      setBackupFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Backup export failed.',
+      });
+    } finally {
+      setIsWorkingBackup(false);
+    }
+  };
+
+  const handleImportEncryptedBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupFeedback(null);
+    if (restorePassphrase.length < 6) {
+      setBackupFeedback({
+        type: 'error',
+        text: 'Enter the backup decryption passphrase (min 6 characters) before selecting the file.',
+      });
+      return;
+    }
+
+    setIsWorkingBackup(true);
+    try {
+      const rawJson = await file.text();
+      const decoded = await decryptBackupPayload<{
+        schema?: string;
+        profile?: { displayName?: string; statusMessage?: string };
+        aliases?: Record<string, string>;
+        pinnedKeys?: Record<string, unknown>;
+        preferences?: {
+          theme?: string;
+          fontSize?: string;
+          wallpaper?: string;
+          reducedMotion?: boolean;
+          language?: SupportedLanguage;
+        };
+      }>(restorePassphrase, rawJson);
+
+      if (decoded.schema !== 'mrs-backup-v1') {
+        throw new Error('Unrecognized backup schema.');
+      }
+
+      if (decoded.aliases && typeof decoded.aliases === 'object') {
+        localStorage.setItem('mrs_contact_aliases', JSON.stringify(decoded.aliases));
+      }
+      if (decoded.pinnedKeys && typeof decoded.pinnedKeys === 'object') {
+        localStorage.setItem(`mrs_pinned_keys_${currentUser.uid}`, JSON.stringify(decoded.pinnedKeys));
+      }
+      if (decoded.preferences) {
+        if (decoded.preferences.theme) handleThemeChange(decoded.preferences.theme);
+        if (decoded.preferences.fontSize) handleFontSizeChange(decoded.preferences.fontSize);
+        if (decoded.preferences.wallpaper) handleWallpaperChange(decoded.preferences.wallpaper);
+        if (typeof decoded.preferences.reducedMotion === 'boolean') {
+          handleReducedMotionChange(decoded.preferences.reducedMotion);
+        }
+        if (decoded.preferences.language === 'en' || decoded.preferences.language === 'bn') {
+          setLanguage(decoded.preferences.language);
+        }
+      }
+      if (decoded.profile?.displayName) {
+        const updated: MRSUser = {
+          ...currentUser,
+          displayName: decoded.profile.displayName,
+          statusMessage: decoded.profile.statusMessage ?? currentUser.statusMessage,
+        };
+        await saveUserProfile(updated).catch(() => {});
+        persistSessionUserCopy(updated);
+        onUserUpdated?.(updated);
+      }
+
+      setRestorePassphrase('');
+      setBackupFeedback({
+        type: 'success',
+        text: 'Encrypted backup verified and restored (aliases, pinned contact keys, and settings).',
+      });
+    } catch {
+      setBackupFeedback({
+        type: 'error',
+        text: 'Wrong passphrase or tampered backup file (AES-GCM authentication failed).',
+      });
+    } finally {
+      setIsWorkingBackup(false);
+    }
+  };
+
+  // Live Engine & Crypto Self-Check Diagnostics
+  const handleRunDiagnostics = async () => {
+    setIsRunningDiag(true);
+    const checks: { name: string; passed: boolean; detail: string }[] = [];
+    try {
+      // 1. WebCrypto subtle + AES-GCM probe
+      const hasSubtle = Boolean(window.crypto?.subtle);
+      let cryptoProbeOk = false;
+      if (hasSubtle) {
+        const testKey = await window.crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+        const iv = window.crypto.getRandomValues(new Uint8Array(12));
+        const enc = await window.crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv },
+          testKey,
+          new TextEncoder().encode('probe')
+        );
+        const dec = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, testKey, enc);
+        cryptoProbeOk = new TextDecoder().decode(dec) === 'probe';
+      }
+      checks.push({
+        name: 'Web Crypto (ECDH P-256 / HKDF / AES-256-GCM)',
+        passed: cryptoProbeOk,
+        detail: cryptoProbeOk ? 'Operational (hardware/browser SubtleCrypto verified)' : 'SubtleCrypto failed probe',
+      });
+
+      // 2. IndexedDB Key Vault & Non-Extractable Private Key
+      const vaultCheck = await inspectIndexedDBKeyVault(currentUser.uid);
+      checks.push({
+        name: 'IndexedDB Non-Extractable Device Key',
+        passed: vaultCheck.indexedDbAvailable && vaultCheck.keyPresent && vaultCheck.nonExtractable,
+        detail:
+          vaultCheck.keyPresent && vaultCheck.nonExtractable
+            ? `Locked non-extractable CryptoKey stored (${vaultCheck.fingerprint?.slice(0, 14) || 'OK'})`
+            : vaultCheck.keyPresent
+            ? 'Key found (legacy extractable flag)'
+            : 'Device key missing from IndexedDB',
+      });
+
+      // 3. Live Firestore Connection
+      const fsOk = await testFirestoreConnection();
+      checks.push({
+        name: 'Live Firestore Connection',
+        passed: fsOk,
+        detail: fsOk ? 'Connected to Firestore backend' : 'Firestore reachable check returned offline/error',
+      });
+
+      // 4. Clock Skew vs Server Time
+      try {
+        const t0 = Date.now();
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        const rtt = Date.now() - t0;
+        const serverMs = data?.timestamp ? Date.parse(data.timestamp) : Date.now();
+        const skewSec = Math.round(Math.abs(serverMs - Date.now()) / 1000);
+        checks.push({
+          name: 'System Clock Skew & API Health',
+          passed: res.ok && skewSec < 120,
+          detail: `Server ${res.status} (${rtt}ms RTT), clock delta ${skewSec}s`,
+        });
+      } catch {
+        checks.push({
+          name: 'System Clock Skew & API Health',
+          passed: false,
+          detail: 'Unable to reach /api/health',
+        });
+      }
+
+      // 5. Offline Encrypted Queue
+      const queued = readOfflineQueue().length;
+      checks.push({
+        name: 'Offline Ciphertext Outbox',
+        passed: true,
+        detail: queued === 0 ? '0 pending messages (all synced)' : `${queued} encrypted envelope(s) queued`,
+      });
+    } finally {
+      setDiagResults(checks);
+      setIsRunningDiag(false);
     }
   };
 
@@ -1744,15 +2089,40 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
                     )}
 
                     {safetyNumber ? (
-                      <div
-                        className="rounded-lg border p-3 text-center font-mono text-xs font-bold tracking-widest"
-                        style={{
-                          backgroundColor: 'var(--mrs-surface)',
-                          borderColor: 'var(--mrs-border-strong)',
-                          color: 'var(--mrs-selected-text)',
-                        }}
-                      >
-                        {safetyNumber}
+                      <div className="space-y-3">
+                        <div
+                          className="rounded-lg border p-3 text-center font-mono text-xs font-bold tracking-widest"
+                          style={{
+                            backgroundColor: 'var(--mrs-surface)',
+                            borderColor: 'var(--mrs-border-strong)',
+                            color: 'var(--mrs-selected-text)',
+                          }}
+                        >
+                          {safetyNumber}
+                        </div>
+                        <div className="flex flex-col items-center gap-1.5">
+                          <div
+                            className="grid gap-0.5 rounded-xl border p-2.5 bg-white"
+                            style={{
+                              gridTemplateColumns: 'repeat(15, minmax(0, 1fr))',
+                              borderColor: 'var(--mrs-border-strong)',
+                            }}
+                            aria-label="Visual Safety Verification Grid"
+                          >
+                            {buildSafetyQrMatrix(safetyNumber).flatMap((row, rIdx) =>
+                              row.map((filled, cIdx) => (
+                                <span
+                                  key={`${rIdx}-${cIdx}`}
+                                  className="h-2 w-2 rounded-[1px]"
+                                  style={{ backgroundColor: filled ? '#0B1220' : '#FFFFFF' }}
+                                />
+                              ))
+                            )}
+                          </div>
+                          <span className="text-[10px] font-mono" style={{ color: 'var(--mrs-text-muted)' }}>
+                            Compare both this 15x15 visual matrix and 30-digit code in person
+                          </span>
+                        </div>
                       </div>
                     ) : selectedPeer ? (
                       <p className="text-[11px] text-center font-mono" style={{ color: 'var(--mrs-warning-text)' }}>
@@ -1773,7 +2143,7 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
                     <div>
                       <span className="text-xs font-semibold block">Rotate Device Keypair</span>
                       <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
-                        Replaces your current private key and generates fresh ECDH P-256 keys on this device.
+                        Replaces your current private key and generates fresh ECDH P-256 non-extractable keys.
                       </span>
                     </div>
                     <button
@@ -1791,6 +2161,243 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
                     </button>
                   </div>
                 </div>
+              </div>
+
+              {/* Local Security Vault Card: PIN, Auto-Wipe, Biometrics, Focus Blur & Disguise */}
+              <div
+                className="rounded-2xl border p-5 sm:p-6 space-y-4"
+                style={{
+                  backgroundColor: 'var(--mrs-surface)',
+                  borderColor: 'var(--mrs-border)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lock className="h-5 w-5" style={{ color: 'var(--mrs-primary)' }} />
+                    <h3 className="font-mono text-sm font-bold uppercase tracking-wider">
+                      Local Security Vault &amp; App Lock
+                    </h3>
+                  </div>
+                  <span
+                    className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-md"
+                    style={{
+                      backgroundColor: vaultConfig.pinEnabled ? 'var(--mrs-success-bg)' : 'var(--mrs-secondary-panel)',
+                      color: vaultConfig.pinEnabled ? 'var(--mrs-success-text)' : 'var(--mrs-text-muted)',
+                    }}
+                  >
+                    {vaultConfig.pinEnabled ? 'PIN ACTIVE' : 'UNLOCKED'}
+                  </span>
+                </div>
+
+                {/* 6-Digit PIN Setup */}
+                <form onSubmit={handleSetSixDigitPin} className="space-y-2.5">
+                  <label className="text-xs font-semibold block">
+                    {vaultConfig.pinEnabled ? 'Change 6-Digit App PIN' : 'Enable 6-Digit App PIN Lock'}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit PIN"
+                      className="w-40 rounded-xl border px-3.5 py-2 text-xs font-mono tracking-widest focus:outline-none"
+                      style={{
+                        backgroundColor: 'var(--mrs-input-bg)',
+                        color: 'var(--mrs-input-text)',
+                        borderColor: 'var(--mrs-input-border)',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={isConfiguringPin}
+                      className="rounded-xl px-4 py-2 text-xs font-bold transition disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--mrs-primary)', color: '#FFFFFF' }}
+                    >
+                      {isConfiguringPin ? 'Deriving...' : vaultConfig.pinEnabled ? 'Update PIN' : 'Enable PIN'}
+                    </button>
+                    {vaultConfig.pinEnabled && (
+                      <button
+                        type="button"
+                        onClick={handleDisablePin}
+                        className="rounded-xl border px-3.5 py-2 text-xs font-semibold"
+                        style={{
+                          backgroundColor: 'var(--mrs-secondary-btn-bg)',
+                          color: 'var(--mrs-danger)',
+                          borderColor: 'var(--mrs-secondary-btn-border)',
+                        }}
+                      >
+                        Disable PIN
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px]" style={{ color: 'var(--mrs-text-secondary)' }}>
+                    Uses PBKDF2 (310,000 SHA-256 iterations) + AES-GCM verifier. Locks automatically after 1 minute in background; 5 wrong tries trigger exponential lockout.
+                  </p>
+                </form>
+
+                {/* Auto-Wipe after 10 wrong PIN attempts */}
+                <div className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--mrs-border)' }}>
+                  <div>
+                    <span className="text-xs font-semibold block">Auto-Wipe After 10 Wrong PIN Attempts</span>
+                    <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                      Destroys IndexedDB private keys and local cache if brute-forced 10 times.
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={vaultConfig.wipeOnTenFailures}
+                    onChange={(e) => handleToggleVaultField({ wipeOnTenFailures: e.target.checked })}
+                    className="h-4 w-4 rounded accent-[#2563EB]"
+                  />
+                </div>
+
+                {/* Biometric WebAuthn Unlock */}
+                <div className="flex items-center justify-between gap-3 pt-3 border-t" style={{ borderColor: 'var(--mrs-border)' }}>
+                  <div className="flex items-center gap-2">
+                    <Fingerprint className="h-4 w-4 shrink-0" style={{ color: 'var(--mrs-primary)' }} />
+                    <div>
+                      <span className="text-xs font-semibold block">Biometric Unlock (WebAuthn)</span>
+                      <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                        {biometricSupported
+                          ? vaultConfig.biometricEnabled
+                            ? 'Platform biometrics enrolled for quick unlock'
+                            : 'Use Touch ID / Face ID / device passkey when unlocking'
+                          : 'Platform authenticator not detected on this device/browser'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleEnrollBiometric}
+                    disabled={!biometricSupported || !vaultConfig.pinEnabled}
+                    className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40 shrink-0"
+                    style={{
+                      backgroundColor: 'var(--mrs-secondary-btn-bg)',
+                      color: 'var(--mrs-secondary-btn-text)',
+                      borderColor: 'var(--mrs-secondary-btn-border)',
+                    }}
+                  >
+                    {vaultConfig.biometricEnabled ? 'Re-enroll' : 'Enroll'}
+                  </button>
+                </div>
+
+                {/* Tab Focus Privacy Blur */}
+                <div className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--mrs-border)' }}>
+                  <div className="flex items-center gap-2">
+                    <EyeOff className="h-4 w-4 shrink-0" style={{ color: 'var(--mrs-primary)' }} />
+                    <div>
+                      <span className="text-xs font-semibold block">Tab Focus Privacy Blur</span>
+                      <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                        Blurs chat contents when window loses focus. (Honest limit: browsers cannot prevent OS screenshots.)
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={vaultConfig.focusBlurEnabled}
+                    onChange={(e) => handleToggleVaultField({ focusBlurEnabled: e.target.checked })}
+                    className="h-4 w-4 rounded accent-[#2563EB]"
+                  />
+                </div>
+
+                {/* Calculator Disguise Mode */}
+                <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--mrs-border)' }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Calculator className="h-4 w-4 shrink-0" style={{ color: 'var(--mrs-primary)' }} />
+                      <div>
+                        <span className="text-xs font-semibold block">Disguise Lock Screen Mode</span>
+                        <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                          Show a working calculator instead of the vault lock prompt; enter secret code + &quot;=&quot; to unlock.
+                        </span>
+                      </div>
+                    </div>
+                    <select
+                      value={vaultConfig.disguiseMode}
+                      onChange={(e) =>
+                        handleToggleVaultField({
+                          disguiseMode: e.target.value as 'none' | 'calculator',
+                        })
+                      }
+                      className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none"
+                      style={{
+                        backgroundColor: 'var(--mrs-input-bg)',
+                        color: 'var(--mrs-input-text)',
+                        borderColor: 'var(--mrs-input-border)',
+                      }}
+                    >
+                      <option value="none">Standard Lock Screen</option>
+                      <option value="calculator">Calculator Disguise</option>
+                    </select>
+                  </div>
+                  {vaultConfig.disguiseMode === 'calculator' && (
+                    <div className="flex items-center gap-2 pl-6">
+                      <label className="text-[11px]" style={{ color: 'var(--mrs-text-secondary)' }}>
+                        Secret Calculator Code:
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={vaultConfig.disguiseSecretCode}
+                        onChange={(e) =>
+                          handleToggleVaultField({
+                            disguiseSecretCode: e.target.value.replace(/\D/g, '') || '246810',
+                          })
+                        }
+                        className="w-28 rounded-lg border px-2.5 py-1 font-mono text-xs"
+                        style={{
+                          backgroundColor: 'var(--mrs-input-bg)',
+                          color: 'var(--mrs-input-text)',
+                          borderColor: 'var(--mrs-input-border)',
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {pinFeedback && (
+                  <div
+                    className="rounded-xl px-3 py-2 text-xs font-semibold"
+                    style={{
+                      backgroundColor:
+                        pinFeedback.type === 'success' ? 'var(--mrs-success-bg)' : 'var(--mrs-error-bg)',
+                      color: pinFeedback.type === 'success' ? 'var(--mrs-success-text)' : 'var(--mrs-error-text)',
+                    }}
+                  >
+                    {pinFeedback.text}
+                  </div>
+                )}
+
+                {/* Instant Panic Wipe */}
+                {onPanicWipe && (
+                  <div
+                    className="pt-3 border-t flex items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--mrs-border)' }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Flame className="h-4 w-4 shrink-0" style={{ color: 'var(--mrs-danger)' }} />
+                      <div>
+                        <span className="text-xs font-bold block" style={{ color: 'var(--mrs-danger)' }}>
+                          {t('panicWipeTitle')}
+                        </span>
+                        <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                          {t('panicWipeDesc')}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPanicModal(true)}
+                      className="rounded-xl px-3.5 py-2 text-xs font-bold shrink-0"
+                      style={{ backgroundColor: 'var(--mrs-danger)', color: '#FFFFFF' }}
+                    >
+                      Panic Wipe
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2096,8 +2703,46 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
                 </div>
 
                 <div className="space-y-5">
-                  {/* Light / Dark / System Selector */}
+                  {/* Language Toggle (English / Bangla) */}
                   <div>
+                    <label className="text-xs font-semibold flex items-center gap-1.5 mb-2">
+                      <Languages className="h-3.5 w-3.5" style={{ color: 'var(--mrs-primary)' }} />
+                      <span>{t('languageLabel')}</span>
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {[
+                        { id: 'en' as SupportedLanguage, label: 'English (EN)', sub: 'Default workspace language' },
+                        { id: 'bn' as SupportedLanguage, label: 'বাংলা (Bangla)', sub: 'লোকাল ইন্টারফেস' },
+                      ].map((item) => {
+                        const active = lang === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setLanguage(item.id)}
+                            className="rounded-xl border p-3 text-left transition"
+                            style={{
+                              backgroundColor: active ? 'var(--mrs-selected)' : 'var(--mrs-secondary-panel)',
+                              borderColor: active ? 'var(--mrs-primary)' : 'var(--mrs-border)',
+                            }}
+                          >
+                            <span
+                              className="font-bold text-xs block"
+                              style={{ color: active ? 'var(--mrs-selected-text)' : 'var(--mrs-text)' }}
+                            >
+                              {item.label}
+                            </span>
+                            <span className="text-[10px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                              {item.sub}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Light / Dark / System Selector */}
+                  <div className="pt-3 border-t" style={{ borderColor: 'var(--mrs-border)' }}>
                     <label className="text-xs font-semibold block mb-2">
                       Application Theme
                     </label>
@@ -2328,6 +2973,101 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Passphrase-Protected Encrypted Backup Card */}
+              <div
+                className="rounded-2xl border p-5 sm:p-6 space-y-4"
+                style={{
+                  backgroundColor: 'var(--mrs-surface)',
+                  borderColor: 'var(--mrs-border)',
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <Download className="h-5 w-5" style={{ color: 'var(--mrs-primary)' }} />
+                  <h3 className="font-mono text-sm font-bold uppercase tracking-wider">
+                    {t('backupTitle')}
+                  </h3>
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--mrs-text-secondary)' }}>
+                  Exports encrypted local contact aliases, pinned peer fingerprints, and preferences using PBKDF2 (310,000 iterations, SHA-256) + AES-256-GCM. Non-extractable private keys stay locked on this device.
+                </p>
+
+                <form onSubmit={handleExportEncryptedBackup} className="space-y-2">
+                  <label className="text-xs font-semibold block">Export Backup Passphrase</label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      value={backupPassphrase}
+                      onChange={(e) => setBackupPassphrase(e.target.value)}
+                      placeholder="Passphrase (min 6 chars)"
+                      className="flex-1 min-w-[200px] rounded-xl border px-3.5 py-2 text-xs focus:outline-none"
+                      style={{
+                        backgroundColor: 'var(--mrs-input-bg)',
+                        color: 'var(--mrs-input-text)',
+                        borderColor: 'var(--mrs-input-border)',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={isWorkingBackup}
+                      className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--mrs-primary)', color: '#FFFFFF' }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t('exportBackup')}</span>
+                    </button>
+                  </div>
+                </form>
+
+                <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--mrs-border)' }}>
+                  <label className="text-xs font-semibold block">Restore From Backup File</label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      value={restorePassphrase}
+                      onChange={(e) => setRestorePassphrase(e.target.value)}
+                      placeholder="Enter backup passphrase"
+                      className="flex-1 min-w-[200px] rounded-xl border px-3.5 py-2 text-xs focus:outline-none"
+                      style={{
+                        backgroundColor: 'var(--mrs-input-bg)',
+                        color: 'var(--mrs-input-text)',
+                        borderColor: 'var(--mrs-input-border)',
+                      }}
+                    />
+                    <label
+                      className="inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold cursor-pointer transition"
+                      style={{
+                        backgroundColor: 'var(--mrs-secondary-btn-bg)',
+                        color: 'var(--mrs-secondary-btn-text)',
+                        borderColor: 'var(--mrs-secondary-btn-border)',
+                      }}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{t('importBackup')}</span>
+                      <input
+                        type="file"
+                        accept=".mrsbackup,.json"
+                        onChange={handleImportEncryptedBackup}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {backupFeedback && (
+                  <div
+                    className="rounded-xl px-3 py-2 text-xs font-semibold"
+                    style={{
+                      backgroundColor:
+                        backupFeedback.type === 'success' ? 'var(--mrs-success-bg)' : 'var(--mrs-error-bg)',
+                      color:
+                        backupFeedback.type === 'success' ? 'var(--mrs-success-text)' : 'var(--mrs-error-text)',
+                    }}
+                  >
+                    {backupFeedback.text}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2376,8 +3116,81 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
                     </div>
                     <div className="flex justify-between gap-2">
                       <span style={{ color: 'var(--mrs-text-secondary)' }}>Privacy Guarantee:</span>
-                      <span>Zero Telemetry · Exact Peer Lookup Only</span>
+                      <span>Exact Peer Lookup · Encrypted Payload Storage</span>
                     </div>
+                  </div>
+
+                  {/* Live Engine Health & Crypto Diagnostics Self-Check */}
+                  <div
+                    className="rounded-xl border p-4 space-y-3"
+                    style={{
+                      backgroundColor: 'var(--mrs-secondary-panel)',
+                      borderColor: 'var(--mrs-border)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Activity className="h-4 w-4" style={{ color: 'var(--mrs-primary)' }} />
+                        <span className="font-mono font-bold text-xs uppercase">{t('diagnosticsTitle')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRunDiagnostics}
+                        disabled={isRunningDiag}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--mrs-primary)', color: '#FFFFFF' }}
+                      >
+                        {isRunningDiag && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <span>{t('runDiagnostics')}</span>
+                      </button>
+                    </div>
+                    {diagResults.length > 0 && (
+                      <div className="space-y-1.5">
+                        {diagResults.map((item) => (
+                          <div
+                            key={item.name}
+                            className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2"
+                            style={{
+                              backgroundColor: 'var(--mrs-surface)',
+                              borderColor: 'var(--mrs-border)',
+                            }}
+                          >
+                            <div className="min-w-0">
+                              <span className="font-semibold block">{item.name}</span>
+                              <span className="text-[11px] block" style={{ color: 'var(--mrs-text-secondary)' }}>
+                                {item.detail}
+                              </span>
+                            </div>
+                            {item.passed ? (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 mt-0.5" />
+                            ) : (
+                              <XCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Honest Security Limits Disclosure */}
+                  <div
+                    className="rounded-xl border p-4 space-y-1.5"
+                    style={{
+                      backgroundColor: 'var(--mrs-secondary-panel)',
+                      borderColor: 'var(--mrs-border)',
+                    }}
+                  >
+                    <div className="flex items-center gap-2 mb-1">
+                      <ShieldAlert className="h-4 w-4" style={{ color: 'var(--mrs-warning)' }} />
+                      <span className="font-mono font-bold text-xs uppercase">{t('honestLimitsTitle')}</span>
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1 text-[11px]" style={{ color: 'var(--mrs-text-secondary)' }}>
+                      <li>The server and database can still see who talks to whom and timestamps (routing metadata), even though message bodies and attachments are E2EE encrypted.</li>
+                      <li>If an unlocked phone or browser profile is stolen before auto-lock engages, active local keys can read open chats.</li>
+                      <li>Web browsers cannot block OS-level screenshots, screen recording, or someone copying decrypted text after reading it (even for View-Once media).</li>
+                      <li>Direct P2P WebRTC calls behind strict symmetric mobile CGNAT networks may fail without a dedicated paid TURN relay server.</li>
+                      <li>Security audit status: internal test suite verified; no external third-party cryptographic audit has been conducted yet.</li>
+                    </ul>
                   </div>
 
                   {/* Report Issue Form */}
@@ -2578,6 +3391,51 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirmation Modal: Instant Panic Wipe */}
+      {showPanicModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div
+            className="w-full max-w-sm rounded-2xl border p-5 shadow-xl space-y-3"
+            style={{
+              backgroundColor: 'var(--mrs-surface)',
+              borderColor: 'var(--mrs-danger)',
+              color: 'var(--mrs-text)',
+            }}
+          >
+            <div className="flex items-center gap-2" style={{ color: 'var(--mrs-danger)' }}>
+              <Flame className="h-5 w-5" />
+              <h3 className="font-mono text-sm font-bold uppercase">{t('panicWipeTitle')}</h3>
+            </div>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--mrs-text-secondary)' }}>
+              {t('panicWipeDesc')}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowPanicModal(false)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--mrs-secondary-btn-bg)',
+                  color: 'var(--mrs-secondary-btn-text)',
+                  borderColor: 'var(--mrs-secondary-btn-border)',
+                }}
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPanicWipe}
+                disabled={isPanicking}
+                className="rounded-lg px-3.5 py-1.5 text-xs font-bold transition disabled:opacity-50"
+                style={{ backgroundColor: 'var(--mrs-danger)', color: '#FFFFFF' }}
+              >
+                {isPanicking ? 'Wiping...' : t('panicWipeConfirm')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

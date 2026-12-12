@@ -26,6 +26,10 @@ export async function runAutomatedTestSuite(): Promise<TestSuiteSummary> {
 
   // ================= 2. MESSAGING & E2EE MODULE TESTS =================
   results.push(await testE2EEAesGcmEncryptionDecryption());
+  results.push(await testEcdhHkdfWithTamperCheck());
+  results.push(await testSymmetricRatchetEpochIsolation());
+  results.push(await testPerFileKeyWrappingIsolation());
+  results.push(await testPbkdf2EncryptedBackupRoundTrip());
   results.push(await testMessageDeliveryStatusLifecycle());
   results.push(await testConversationIsolationKeys());
 
@@ -905,6 +909,232 @@ async function testSubsystemExecutionLatency(): Promise<SingleTestResult> {
     return {
       module: 'Health',
       testName: 'Subsystem CPU & Event Loop Latency Benchmark (<200ms)',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testEcdhHkdfWithTamperCheck(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    const subtle = crypto.webcrypto.subtle;
+    const alice = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const bob = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    if (alice.privateKey.extractable !== false) {
+      throw new Error('Private ECDH key must be non-extractable');
+    }
+    const aliceBits = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: bob.publicKey }, alice.privateKey, 256));
+    const bobBits = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: alice.publicKey }, bob.privateKey, 256));
+    if (Buffer.compare(aliceBits, bobBits) !== 0) {
+      throw new Error('ECDH derived bits mismatch');
+    }
+
+    const salt = new TextEncoder().encode('MRS-1001:MRS-1002');
+    const info = new TextEncoder().encode('MRS-chat-v1');
+    const baseAlice = await subtle.importKey('raw', aliceBits, 'HKDF', false, ['deriveKey']);
+    const baseBob = await subtle.importKey('raw', bobBits, 'HKDF', false, ['deriveKey']);
+    const aesAlice = await subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt, info },
+      baseAlice,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    const aesBob = await subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt, info },
+      baseBob,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+
+    const iv = crypto.randomBytes(12);
+    const ct = new Uint8Array(
+      await subtle.encrypt({ name: 'AES-GCM', iv }, aesAlice, new TextEncoder().encode('Secret M R S payload'))
+    );
+    const pt = new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv }, aesBob, ct));
+    if (pt !== 'Secret M R S payload') {
+      throw new Error('ECDH+HKDF roundtrip plaintext mismatch');
+    }
+
+    ct[0] ^= 0xff;
+    let tamperRejected = false;
+    try {
+      await subtle.decrypt({ name: 'AES-GCM', iv }, aesBob, ct);
+    } catch {
+      tamperRejected = true;
+    }
+    if (!tamperRejected) {
+      throw new Error('AES-GCM accepted tampered ciphertext');
+    }
+
+    return {
+      module: 'Messaging',
+      testName: 'ECDH P-256 (Non-Extractable) + HKDF-SHA256 + GCM Tamper Rejection',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Messaging',
+      testName: 'ECDH P-256 (Non-Extractable) + HKDF-SHA256 + GCM Tamper Rejection',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testSymmetricRatchetEpochIsolation(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    const subtle = crypto.webcrypto.subtle;
+    let chain = crypto.randomBytes(32);
+    const derivedEpochBytes: Buffer[] = [];
+    for (let epoch = 0; epoch <= 2; epoch++) {
+      const base = await subtle.importKey('raw', chain, 'HKDF', false, ['deriveBits']);
+      const nextBits = Buffer.from(
+        await subtle.deriveBits(
+          {
+            name: 'HKDF',
+            hash: 'SHA-256',
+            salt: new TextEncoder().encode(`MRS-1001:MRS-1002:epoch:${epoch}`),
+            info: new TextEncoder().encode('ratchet'),
+          },
+          base,
+          256
+        )
+      );
+      derivedEpochBytes.push(nextBits);
+      chain = nextBits;
+    }
+    if (
+      Buffer.compare(derivedEpochBytes[0], derivedEpochBytes[1]) === 0 ||
+      Buffer.compare(derivedEpochBytes[1], derivedEpochBytes[2]) === 0
+    ) {
+      throw new Error('Ratchet epochs produced identical key material');
+    }
+    return {
+      module: 'Messaging',
+      testName: 'Forward-Secrecy Symmetric Ratchet Epoch Isolation',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Messaging',
+      testName: 'Forward-Secrecy Symmetric Ratchet Epoch Isolation',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testPerFileKeyWrappingIsolation(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    const subtle = crypto.webcrypto.subtle;
+    const channelKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const wrongKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const fileKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+
+    const fileIv = crypto.randomBytes(12);
+    const mediaCt = await subtle.encrypt({ name: 'AES-GCM', iv: fileIv }, fileKey, Buffer.from('binary-media-bytes'));
+    const rawFileKey = new Uint8Array(await subtle.exportKey('raw', fileKey));
+    const wrapIv = crypto.randomBytes(12);
+    const wrapped = await subtle.encrypt({ name: 'AES-GCM', iv: wrapIv }, channelKey, rawFileKey);
+
+    const unwrappedRaw = await subtle.decrypt({ name: 'AES-GCM', iv: wrapIv }, channelKey, wrapped);
+    const restoredKey = await subtle.importKey('raw', unwrappedRaw, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const plain = Buffer.from(await subtle.decrypt({ name: 'AES-GCM', iv: fileIv }, restoredKey, mediaCt)).toString('utf8');
+    if (plain !== 'binary-media-bytes') {
+      throw new Error('Wrapped file decryption mismatch');
+    }
+
+    let wrongKeyBlocked = false;
+    try {
+      await subtle.decrypt({ name: 'AES-GCM', iv: wrapIv }, wrongKey, wrapped);
+    } catch {
+      wrongKeyBlocked = true;
+    }
+    if (!wrongKeyBlocked) {
+      throw new Error('Wrong channel key unwrapped file key');
+    }
+
+    return {
+      module: 'Attachments',
+      testName: 'Fresh Per-File AES-256-GCM Key Generation & Channel Wrapping',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Attachments',
+      testName: 'Fresh Per-File AES-256-GCM Key Generation & Channel Wrapping',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testPbkdf2EncryptedBackupRoundTrip(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    const subtle = crypto.webcrypto.subtle;
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const baseGood = await subtle.importKey('raw', new TextEncoder().encode('StrongPass#2026'), 'PBKDF2', false, ['deriveKey']);
+    const aesGood = await subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+      baseGood,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    const sealed = await subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      aesGood,
+      new TextEncoder().encode(JSON.stringify({ schema: 'mrs-backup-v1' }))
+    );
+    const opened = JSON.parse(
+      new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv }, aesGood, sealed))
+    );
+    if (opened.schema !== 'mrs-backup-v1') {
+      throw new Error('PBKDF2 backup roundtrip payload invalid');
+    }
+
+    const baseWrong = await subtle.importKey('raw', new TextEncoder().encode('WrongPass#9999'), 'PBKDF2', false, ['deriveKey']);
+    const aesWrong = await subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+      baseWrong,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    let wrongBlocked = false;
+    try {
+      await subtle.decrypt({ name: 'AES-GCM', iv }, aesWrong, sealed);
+    } catch {
+      wrongBlocked = true;
+    }
+    if (!wrongBlocked) {
+      throw new Error('Wrong passphrase opened PBKDF2 backup');
+    }
+
+    return {
+      module: 'Health',
+      testName: 'PBKDF2-SHA256 + AES-256-GCM Encrypted Backup & Passphrase Rejection',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Health',
+      testName: 'PBKDF2-SHA256 + AES-256-GCM Encrypted Backup & Passphrase Rejection',
       passed: false,
       durationMs: Date.now() - start,
       error: err.message,

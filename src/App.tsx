@@ -39,6 +39,18 @@ import { IdentitySettings } from './components/IdentitySettings';
 import { CallModal } from './components/CallModal';
 import { AttachmentModal } from './components/AttachmentModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AppLockGate } from './components/AppLockGate';
+import {
+  clearBackgroundTimestamp,
+  executePanicWipe,
+  loadVaultConfig,
+  markAppBackgrounded,
+  shouldAutoLockAfterBackground,
+  VaultConfigState,
+} from './crypto/local-vault';
+import { flushOfflineQueue } from './lib/offline-queue';
+import { runStartupCleanup } from './lib/auto-cleanup';
+import { useI18n } from './i18n/translations';
 import {
   MessageSquare,
   Phone,
@@ -47,6 +59,7 @@ import {
   Sliders,
   AlertCircle,
   X,
+  EyeOff,
 } from 'lucide-react';
 
 // ================= TOP-LEVEL ERROR BOUNDARY =================
@@ -126,6 +139,7 @@ function resolveEffectiveTheme(preference: string): 'light' | 'dark' {
 }
 
 export default function App() {
+  const { t } = useI18n();
   const [currentUser, setCurrentUser] = useState<MRSUser | null>(null);
   const [localPrivateKey, setLocalPrivateKey] = useState<CryptoKey | null>(null);
   const [directory, setDirectory] = useState<MRSUser[]>([]);
@@ -143,6 +157,14 @@ export default function App() {
   const [unreadTotalCount, setUnreadTotalCount] = useState<number>(0);
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [appToast, setAppToast] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+
+  const [vaultConfig, setVaultConfig] = useState<VaultConfigState>(() => loadVaultConfig());
+  const [isVaultLocked, setIsVaultLocked] = useState<boolean>(() => {
+    const cfg = loadVaultConfig();
+    return cfg.pinEnabled || cfg.disguiseMode !== 'none';
+  });
+  const [isWindowBlurred, setIsWindowBlurred] = useState<boolean>(false);
+  const cleanupRanForUidRef = useRef<string | null>(null);
 
   const [theme, setTheme] = useState<string>(() => {
     const saved = localStorage.getItem('mrs_theme');
@@ -506,6 +528,73 @@ export default function App() {
     }
   }, [currentUser]);
 
+  const handlePanicWipe = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    } catch {}
+    await executePanicWipe();
+    await signOut(auth).catch(() => {});
+    setCurrentUser(null);
+    setLocalPrivateKey(null);
+    setCurrentCall(null);
+    setActivePeer(null);
+    setDirectory([]);
+    setConversations([]);
+    setContactRequests([]);
+    setCallHistory([]);
+    setVaultConfig(loadVaultConfig());
+    setIsVaultLocked(false);
+    showToast('Panic wipe completed — all local E2EE keys and caches erased.', 'info');
+  }, [showToast]);
+
+  // Tab Focus Privacy Blur + 1-Minute Background Auto-Lock + Startup Cleanup + Offline Queue Flush
+  useEffect(() => {
+    const onBlur = () => {
+      const cfg = loadVaultConfig();
+      if (cfg.focusBlurEnabled) {
+        setIsWindowBlurred(true);
+      }
+    };
+    const onFocus = () => {
+      setIsWindowBlurred(false);
+    };
+    const onVisibility = () => {
+      const cfg = loadVaultConfig();
+      setVaultConfig(cfg);
+      if (document.visibilityState === 'hidden') {
+        markAppBackgrounded();
+        if (cfg.focusBlurEnabled) setIsWindowBlurred(true);
+      } else {
+        setIsWindowBlurred(false);
+        if (shouldAutoLockAfterBackground()) {
+          setIsVaultLocked(true);
+        }
+        clearBackgroundTimestamp();
+      }
+    };
+
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) {
+      cleanupRanForUidRef.current = null;
+      return;
+    }
+    if (cleanupRanForUidRef.current !== currentUser.uid) {
+      cleanupRanForUidRef.current = currentUser.uid;
+      void runStartupCleanup(currentUser.uid);
+      void flushOfflineQueue();
+    }
+  }, [currentUser]);
+
   // Handle global 401 session expiry from apiFetch
   useEffect(() => {
     const onExpired = () => {
@@ -644,10 +733,41 @@ export default function App() {
             onAuthenticated={(user, privateKey) => {
               setCurrentUser(user);
               setLocalPrivateKey(privateKey);
+              setVaultConfig(loadVaultConfig());
             }}
           />
         ) : (
           <>
+            {isVaultLocked && (vaultConfig.pinEnabled || vaultConfig.disguiseMode !== 'none') && (
+              <AppLockGate
+                onUnlocked={() => {
+                  clearBackgroundTimestamp();
+                  setVaultConfig(loadVaultConfig());
+                  setIsVaultLocked(false);
+                }}
+                onPanicWipe={handlePanicWipe}
+              />
+            )}
+
+            {!isVaultLocked && isWindowBlurred && vaultConfig.focusBlurEnabled && (
+              <div
+                onClick={() => setIsWindowBlurred(false)}
+                className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--mrs-background)]/95 backdrop-blur-xl p-6 text-center cursor-pointer"
+              >
+                <div className="max-w-sm rounded-2xl border border-[var(--mrs-border-strong)] bg-[var(--mrs-surface)] p-6 shadow-2xl space-y-3">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--mrs-selected)] text-[var(--mrs-primary)]">
+                    <EyeOff className="h-6 w-6" />
+                  </div>
+                  <p className="font-mono text-sm font-bold tracking-wider uppercase text-[var(--mrs-text)]">
+                    Privacy Screen Active
+                  </p>
+                  <p className="text-xs leading-relaxed text-[var(--mrs-text-secondary)]">
+                    {t('focusBlurHint')}
+                  </p>
+                </div>
+              </div>
+            )}
+
             <Header
               currentUser={currentUser}
               activeTab={activeTab}
@@ -661,6 +781,9 @@ export default function App() {
               missedCallsTotal={missedCallsCount}
               theme={theme}
               setTheme={setTheme}
+              canLockApp={vaultConfig.pinEnabled || vaultConfig.disguiseMode !== 'none'}
+              onLockApp={() => setIsVaultLocked(true)}
+              onPanicWipe={handlePanicWipe}
             />
 
             <main className="flex-1 overflow-hidden relative">
@@ -738,6 +861,8 @@ export default function App() {
                   onLogout={handleLogout}
                   onUserUpdated={(updated) => setCurrentUser(updated)}
                   onPeerResolved={handlePeerResolved}
+                  onPanicWipe={handlePanicWipe}
+                  onVaultConfigChanged={() => setVaultConfig(loadVaultConfig())}
                 />
               )}
             </main>

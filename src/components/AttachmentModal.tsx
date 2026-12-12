@@ -9,11 +9,13 @@ import {
 import { apiFetch } from '../lib/api-client';
 import {
   getConversationKey,
-  encryptBinary,
   decryptBinary,
   encryptText,
   decryptText,
+  encryptFileWithFreshKey,
+  decryptFileWithWrappedKey,
 } from '../crypto/e2ee';
+import { compressImageUnder300KB } from '../lib/media-utils';
 import {
   FileText,
   Upload,
@@ -103,13 +105,27 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
     abortControllerRef.current = new AbortController();
 
     try {
+      // Compress images strictly under 300 KB client-side before encryption
+      let payloadBuffer: ArrayBuffer;
+      let effectiveType = file.type || 'application/octet-stream';
+      let effectiveSize = file.size;
+
+      if (file.type.startsWith('image/')) {
+        const compressed = await compressImageUnder300KB(file);
+        payloadBuffer = compressed.buffer;
+        effectiveType = compressed.mimeType;
+        effectiveSize = compressed.bytes;
+      } else {
+        payloadBuffer = await file.arrayBuffer();
+      }
+
       // 1. Authenticated server-side validation
       const valRes = await apiFetch('/api/attachments/validate', {
         method: 'POST',
         body: JSON.stringify({
           fileName: file.name,
-          fileType: file.type || 'application/octet-stream',
-          fileSizeBytes: file.size,
+          fileType: effectiveType,
+          fileSizeBytes: effectiveSize,
         }),
         signal: abortControllerRef.current.signal,
       });
@@ -120,19 +136,17 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
       }
 
       setUploadProgress(35);
-
-      // 2. Read file
-      const buffer = await file.arrayBuffer();
       setUploadProgress(60);
 
-      // 3. Client-side AES-256-GCM encryption
-      const { encryptedPayload, iv } = await encryptBinary(buffer, sharedKey);
+      // 2. Client-side Per-File Fresh AES-256-GCM encryption + wrapping raw key under channel key
+      const { encryptedPayload, iv, wrappedFileKey, wrappedFileKeyIv } =
+        await encryptFileWithFreshKey(payloadBuffer, sharedKey);
       const encryptedFileName = (await encryptText(file.name, sharedKey)).ciphertext;
 
       setUploadProgress(80);
       const attachmentId = `att_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 
-      // 4. Upload to authenticated backend vault with recipient ACL
+      // 3. Upload ciphertext to authenticated backend vault with recipient ACL
       const vaultRes = await apiFetch('/api/attachments/upload', {
         method: 'POST',
         body: JSON.stringify({
@@ -148,7 +162,7 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
         throw new Error(vErr.error || 'Failed to upload encrypted file to vault.');
       }
 
-      const firestorePayload = file.size < 600 * 1024 ? encryptedPayload : 'vault-stored';
+      const firestorePayload = effectiveSize < 600 * 1024 ? encryptedPayload : 'vault-stored';
 
       const attachmentRecord: EncryptedAttachment = {
         attachmentId,
@@ -156,17 +170,19 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
         senderUid: currentUser.uid,
         recipientUid: peerUser.uid,
         fileNameEncrypted: encryptedFileName,
-        fileType: file.type || 'application/octet-stream',
-        fileSizeBytes: file.size,
+        fileType: effectiveType,
+        fileSizeBytes: effectiveSize,
         encryptedPayload: firestorePayload,
         iv,
+        wrappedFileKey,
+        wrappedFileKeyIv,
         createdAt: new Date().toISOString(),
       };
 
-      // 5. Record metadata in Firestore
+      // 4. Record metadata in Firestore
       await saveEncryptedAttachment(attachmentRecord);
 
-      // 6. Send encrypted message reference
+      // 5. Send encrypted message reference
       const msgCipher = await encryptText(`Shared encrypted file: ${file.name}`, sharedKey);
       await sendEncryptedMessage(conversationId, {
         conversationId,
@@ -179,6 +195,7 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
         keyFingerprint: currentUser.keyFingerprint,
         hasAttachment: true,
         attachmentId,
+        mediaType: effectiveType.startsWith('image/') ? 'image' : 'file',
         status: 'sent',
         timestamp: new Date().toISOString(),
         deletedFor: [],
@@ -188,7 +205,7 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
         eventType: 'ATTACHMENT_ENCRYPTED_UPLOAD',
         actorUid: currentUser.uid,
         targetUid: peerUser.uid,
-        details: `Encrypted file (${file.size} bytes) uploaded to channel ${conversationId}.`,
+        details: `Encrypted file (${effectiveSize} bytes) with per-file AES-256-GCM key uploaded to ${conversationId}.`,
       });
 
       setUploadProgress(100);
@@ -229,12 +246,22 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
       throw new Error('Encrypted file payload is unavailable from the server vault.');
     }
 
-    const decryptedBuffer = await decryptBinary(payloadToDecrypt, att.iv, sharedKey);
+    const decryptedBuffer =
+      att.wrappedFileKey && att.wrappedFileKeyIv
+        ? await decryptFileWithWrappedKey(
+            payloadToDecrypt,
+            att.iv,
+            att.wrappedFileKey,
+            att.wrappedFileKeyIv,
+            sharedKey
+          )
+        : await decryptBinary(payloadToDecrypt, att.iv, sharedKey);
+
     let fileName = 'decrypted_file';
     try {
       fileName = await decryptText(att.fileNameEncrypted, att.iv, sharedKey);
     } catch {
-      // keep default
+      // ignore fallback filename error
     }
 
     const blob = new Blob([decryptedBuffer], { type: att.fileType || 'application/octet-stream' });

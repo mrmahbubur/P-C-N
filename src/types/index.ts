@@ -86,10 +86,14 @@ export interface EncryptedMessage {
   ciphertext: string; // base64 AES-GCM ciphertext
   iv: string; // base64 12-byte IV
   keyFingerprint: string;
+  keyEpoch?: number; // Symmetric forward-secrecy ratchet epoch (rotates every 50 msgs / 24h)
   replyToMessageId?: string;
   replyToSnippet?: string;
   hasAttachment?: boolean;
   attachmentId?: string;
+  mediaType?: string; // 'text' | 'image' | 'voice' | 'file'
+  viewOnce?: boolean;
+  viewedBy?: string[];
   isVoiceNote?: boolean;
   voiceDurationSeconds?: number;
   isEdited?: boolean;
@@ -119,6 +123,9 @@ export interface EncryptedAttachment {
   fileSizeBytes: number;
   encryptedPayload: string; // base64 encrypted bytes
   iv: string; // base64 IV
+  wrappedFileKey?: string; // Per-file AES-256-GCM key wrapped by conversation key
+  wrappedFileKeyIv?: string; // 12-byte IV for wrappedFileKey
+  viewOnce?: boolean;
   createdAt: string;
   // Decrypted client cache
   decryptedBlobUrl?: string;

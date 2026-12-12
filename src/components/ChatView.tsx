@@ -21,13 +21,26 @@ import {
   subscribeToContactRequests,
   lookupExactPeer,
   updatePrivacySettings,
+  markViewOnceOpened,
+  getDirectoryProfile,
 } from '../lib/firestore-service';
 import {
   getConversationKey,
-  getChannelSymmetricKey,
+  getOrAdvanceSendRatchetEpoch,
   encryptText,
-  decryptText,
+  decryptTextWithCompat,
+  checkPeerKeyStatus,
+  trustNewPeerKey,
+  PeerKeyCheckResult,
 } from '../crypto/e2ee';
+import {
+  loadVaultConfig,
+  toggleChatPinLock,
+  verifySixDigitPin,
+} from '../crypto/local-vault';
+import { enqueueOfflineMessage } from '../lib/offline-queue';
+import { compressImageUnder300KB, parseSafeUrls } from '../lib/media-utils';
+import { useI18n } from '../i18n/translations';
 import {
   MessageSquare,
   MessageSquarePlus,
@@ -61,6 +74,7 @@ import {
   Bell,
   BellOff,
   ShieldCheck,
+  ShieldAlert,
   Folder,
   CheckCircle2,
   Archive,
@@ -68,9 +82,14 @@ import {
   Forward,
   Ban,
   AlertCircle,
+  AlertTriangle,
   Loader2,
   MailOpen,
   UserPen,
+  Camera,
+  Eye,
+  EyeOff,
+  ArrowDown,
 } from 'lucide-react';
 
 interface ChatViewProps {
@@ -199,8 +218,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const shouldScrollToBottomRef = useRef(true);
+  const autoRepairedPeersRef = useRef<Set<string>>(new Set());
+
+  const { t } = useI18n();
+  const [peerKeyStatus, setPeerKeyStatus] = useState<PeerKeyCheckResult | null>(null);
+  const [isViewOnceComposer, setIsViewOnceComposer] = useState(false);
+  const [viewOnceModalMsg, setViewOnceModalMsg] = useState<EncryptedMessage | null>(null);
+  const [locallyViewedOnceIds, setLocallyViewedOnceIds] = useState<Record<string, boolean>>({});
+  const [unlockedChatIds, setUnlockedChatIds] = useState<Record<string, boolean>>({});
+  const [chatPinInput, setChatPinInput] = useState('');
+  const [chatPinError, setChatPinError] = useState<string | null>(null);
+  const [vaultVersion, setVaultVersion] = useState(0);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const [contactRequests, setContactRequests] = useState<ContactRequest[]>([]);
 
@@ -312,13 +344,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
-  // Derive conversation & shared key when activePeer changes
+  // Derive conversation, shared key & pin peer fingerprint when activePeer changes
   useEffect(() => {
     let isCancelled = false;
     if (!activePeer) {
       setCurrentConvId(null);
       setSharedKey(null);
       setShowContactInfo(false);
+      setPeerKeyStatus(null);
       return;
     }
 
@@ -330,20 +363,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setCurrentConvId(convId);
 
         let peerPub = activePeer.publicKey;
+        let peerFp = activePeer.keyFingerprint;
         if (!peerPub || peerPub.trim().length === 0) {
           const dirMatch = directory.find(
             (u) => u.mrsId === activePeer.mrsId || u.uid === activePeer.uid
           );
           if (dirMatch?.publicKey) {
             peerPub = dirMatch.publicKey;
+            peerFp = peerFp || dirMatch.keyFingerprint;
           }
         }
 
+        if (peerFp) {
+          const pinStatus = checkPeerKeyStatus(currentUser.uid, activePeer.uid, peerFp);
+          if (!isCancelled) setPeerKeyStatus(pinStatus);
+        } else {
+          if (!isCancelled) setPeerKeyStatus(null);
+        }
+
+        const epoch = getOrAdvanceSendRatchetEpoch(convId, false);
         const key = await getConversationKey(
           localPrivateKey,
           peerPub,
           currentUser.mrsId,
-          activePeer.mrsId
+          activePeer.mrsId,
+          epoch
         );
 
         if (!isCancelled) {
@@ -437,7 +481,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return Array.from(map.values()).sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
   }, [olderMessages, rawMessages, pendingMessages]);
 
-  // Decrypt messages locally
+  // Decrypt messages locally with epoch-aware ECDH+HKDF + automatic peer key repair
   useEffect(() => {
     let isCancelled = false;
 
@@ -448,14 +492,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
 
       const decryptedList: EncryptedMessage[] = [];
-      let fallbackKey: CryptoKey | null = null;
-      if (activePeer) {
-        try {
-          fallbackKey = await getChannelSymmetricKey(currentUser.mrsId, activePeer.mrsId);
-        } catch {
-          // ignore
-        }
+      let peerPub = activePeer?.publicKey;
+      if ((!peerPub || peerPub.trim().length === 0) && activePeer) {
+        const dirMatch = directory.find(
+          (u) => u.mrsId === activePeer.mrsId || u.uid === activePeer.uid
+        );
+        peerPub = dirMatch?.publicKey;
       }
+
+      let sawDecryptFailure = false;
 
       for (const msg of combinedRawMessages) {
         if (msg.deletedFor?.includes(currentUser.uid)) {
@@ -470,44 +515,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
           continue;
         }
 
-        // Optimistic local message already holds plainFallback
         const optimisticFallback = (msg as EncryptedMessage & { plainFallback?: string }).plainFallback;
         if (optimisticFallback && (msg.status === 'sending' || msg.status === 'failed')) {
           decryptedList.push({ ...msg, decryptedContent: optimisticFallback });
           continue;
         }
 
-        if (msg.ciphertext && msg.iv) {
-          let decrypted = false;
-          if (sharedKey) {
-            try {
-              const plain = await decryptText(msg.ciphertext, msg.iv, sharedKey);
-              decryptedList.push({ ...msg, decryptedContent: plain });
-              decrypted = true;
-            } catch {
-              // try fallback
-            }
-          }
-
-          if (!decrypted && fallbackKey) {
-            try {
-              const plain = await decryptText(msg.ciphertext, msg.iv, fallbackKey);
-              decryptedList.push({ ...msg, decryptedContent: plain });
-              decrypted = true;
-            } catch {
-              // unavailable
-            }
-          }
-
-          if (!decrypted) {
+        if (msg.ciphertext && msg.iv && activePeer) {
+          try {
+            const plain = await decryptTextWithCompat(
+              msg.ciphertext,
+              msg.iv,
+              localPrivateKey,
+              peerPub,
+              currentUser.mrsId,
+              activePeer.mrsId,
+              msg.keyEpoch || 0
+            );
+            decryptedList.push({ ...msg, decryptedContent: plain });
+          } catch {
+            sawDecryptFailure = true;
             decryptedList.push({
               ...msg,
-              decryptedContent: optimisticFallback || 'Encrypted payload (key mismatch on this device)',
-              decryptionError: 'Key mismatch',
+              decryptedContent:
+                optimisticFallback ||
+                'Encrypted payload — Re-verify safety number (key mismatch on this device)',
+              decryptionError: 'Key mismatch — Re-verify safety number',
             });
           }
         } else {
           decryptedList.push(msg);
+        }
+      }
+
+      // Automatic Key Repair: if decrypt failed, re-fetch peer's public key once from Firestore directory
+      if (
+        !isCancelled &&
+        sawDecryptFailure &&
+        activePeer &&
+        !autoRepairedPeersRef.current.has(activePeer.uid)
+      ) {
+        autoRepairedPeersRef.current.add(activePeer.uid);
+        try {
+          const freshPeer = await getDirectoryProfile(activePeer.uid);
+          if (!isCancelled && freshPeer?.publicKey && freshPeer.publicKey !== peerPub) {
+            onPeerResolved?.({ ...activePeer, ...freshPeer });
+            return;
+          }
+        } catch {
+          // non-fatal
         }
       }
 
@@ -520,7 +576,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [combinedRawMessages, sharedKey, currentUser, activePeer]);
+  }, [combinedRawMessages, sharedKey, currentUser, activePeer, localPrivateKey, directory, onPeerResolved]);
 
   // Auto-scroll on new messages unless user just loaded older history
   useEffect(() => {
@@ -614,30 +670,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  // Send Encrypted Message (with optimistic sending / failure retry)
+  // Send Encrypted Message (with forward-secrecy ratchet + offline ciphertext queue fallback)
   const submitMessage = async () => {
     if (!inputText.trim() || !currentConvId || !activePeer || isPeerBlocked) return;
 
     const textToSend = inputText.trim();
     setInlineError(null);
 
-    let activeKey = sharedKey;
-    if (!activeKey) {
-      activeKey = await getConversationKey(
-        localPrivateKey,
-        activePeer.publicKey,
-        currentUser.mrsId,
-        activePeer.mrsId
-      );
-      setSharedKey(activeKey);
-    }
-
     if (editingMessage) {
       setIsSending(true);
       setInputText('');
       try {
         setTypingStatus(currentConvId, currentUser.uid, false);
-        const { ciphertext, iv } = await encryptText(textToSend, activeKey);
+        const editEpoch = editingMessage.keyEpoch || 0;
+        const editKey = await getConversationKey(
+          localPrivateKey,
+          activePeer.publicKey,
+          currentUser.mrsId,
+          activePeer.mrsId,
+          editEpoch
+        );
+        const { ciphertext, iv } = await encryptText(textToSend, editKey);
         await editEncryptedMessage(currentConvId, editingMessage.id, ciphertext, iv);
         setEditingMessage(null);
       } catch {
@@ -649,22 +702,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
 
+    const epoch = getOrAdvanceSendRatchetEpoch(currentConvId, true);
+    const activeKey = await getConversationKey(
+      localPrivateKey,
+      activePeer.publicKey,
+      currentUser.mrsId,
+      activePeer.mrsId,
+      epoch
+    );
+    setSharedKey(activeKey);
+
     const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date();
     const expiresAt =
       disappearingDuration > 0
         ? new Date(now.getTime() + disappearingDuration * 1000).toISOString()
         : undefined;
+    const viewOnceFlag = isViewOnceComposer;
 
     setInputText('');
+    setIsViewOnceComposer(false);
     localStorage.removeItem(`mrs_chat_draft_${currentConvId}`);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     setTypingStatus(currentConvId, currentUser.uid, false);
 
     try {
       const { ciphertext, iv } = await encryptText(textToSend, activeKey);
-      const optimisticItem: EncryptedMessage & { plainFallback?: string } = {
-        id: tempId,
+      const payload: Omit<EncryptedMessage, 'id'> = {
         conversationId: currentConvId,
         senderUid: currentUser.uid,
         senderMrsId: currentUser.mrsId,
@@ -673,15 +737,69 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ciphertext,
         iv,
         keyFingerprint: currentUser.keyFingerprint || '',
-        status: 'sending',
+        keyEpoch: epoch,
+        mediaType: 'text',
+        viewOnce: viewOnceFlag || undefined,
+        viewedBy: viewOnceFlag ? [] : undefined,
+        status: 'sent',
         timestamp: now.toISOString(),
         expiresAt,
         replyToMessageId: replyingTo?.id,
         replyToSnippet: replyingTo?.decryptedContent?.slice(0, 80),
+      };
+
+      const optimisticItem: EncryptedMessage & { plainFallback?: string } = {
+        ...payload,
+        id: tempId,
+        status: 'sending',
         plainFallback: textToSend,
       };
       setPendingMessages((prev) => [...prev, optimisticItem]);
       setReplyingTo(null);
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new Error('Offline mode');
+        }
+        await sendEncryptedMessage(currentConvId, payload);
+        setPendingMessages((prev) => prev.filter((p) => p.id !== tempId));
+      } catch {
+        enqueueOfflineMessage(currentConvId, payload);
+        setPendingMessages((prev) => prev.filter((p) => p.id !== tempId));
+        setInlineError('Offline — Encrypted message queued locally and will send automatically when back online.');
+      }
+    } catch (err) {
+      console.error('[Send Message Error]', err);
+      setPendingMessages((prev) =>
+        prev.map((p) => (p.id === tempId ? { ...p, status: 'failed' } : p))
+      );
+      setInlineError('Message failed to encrypt. Tap Retry.');
+    }
+  };
+
+  const handleQuickPhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !currentConvId || !activePeer || isPeerBlocked) return;
+    setInlineError(null);
+    setIsSending(true);
+    try {
+      const compressed = await compressImageUnder300KB(file);
+      const epoch = getOrAdvanceSendRatchetEpoch(currentConvId, true);
+      const activeKey = await getConversationKey(
+        localPrivateKey,
+        activePeer.publicKey,
+        currentUser.mrsId,
+        activePeer.mrsId,
+        epoch
+      );
+      const { ciphertext, iv } = await encryptText(compressed.dataUrl, activeKey);
+      const now = new Date();
+      const expiresAt =
+        disappearingDuration > 0
+          ? new Date(now.getTime() + disappearingDuration * 1000).toISOString()
+          : undefined;
+      const viewOnceFlag = isViewOnceComposer;
+      setIsViewOnceComposer(false);
 
       const payload: Omit<EncryptedMessage, 'id'> = {
         conversationId: currentConvId,
@@ -692,21 +810,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ciphertext,
         iv,
         keyFingerprint: currentUser.keyFingerprint || '',
+        keyEpoch: epoch,
+        mediaType: 'image',
+        viewOnce: viewOnceFlag || undefined,
+        viewedBy: viewOnceFlag ? [] : undefined,
         status: 'sent',
         timestamp: now.toISOString(),
         expiresAt,
-        replyToMessageId: replyingTo?.id,
-        replyToSnippet: replyingTo?.decryptedContent?.slice(0, 80),
       };
 
-      await sendEncryptedMessage(currentConvId, payload);
-      setPendingMessages((prev) => prev.filter((p) => p.id !== tempId));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueOfflineMessage(currentConvId, payload);
+        setInlineError('Offline — Encrypted photo queued locally.');
+      } else {
+        await sendEncryptedMessage(currentConvId, payload);
+      }
     } catch (err) {
-      console.error('[Send Message Error]', err);
-      setPendingMessages((prev) =>
-        prev.map((p) => (p.id === tempId ? { ...p, status: 'failed' } : p))
-      );
-      setInlineError('Message failed to send. Tap Retry on the message.');
+      setInlineError(err instanceof Error ? err.message : 'Failed to compress or send encrypted image.');
+    } finally {
+      setIsSending(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
     }
   };
 
@@ -793,16 +916,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
 
-    let activeKey = sharedKey;
-    if (!activeKey) {
-      activeKey = await getConversationKey(
-        localPrivateKey,
-        activePeer.publicKey,
-        currentUser.mrsId,
-        activePeer.mrsId
-      );
-      setSharedKey(activeKey);
-    }
+    const epoch = getOrAdvanceSendRatchetEpoch(currentConvId, true);
+    const activeKey = await getConversationKey(
+      localPrivateKey,
+      activePeer.publicKey,
+      currentUser.mrsId,
+      activePeer.mrsId,
+      epoch
+    );
+    setSharedKey(activeKey);
 
     if (voiceTimerRef.current) {
       clearInterval(voiceTimerRef.current);
@@ -829,7 +951,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         reader.onloadend = async () => {
           try {
             const base64Audio = reader.result as string;
-            const { ciphertext, iv } = await encryptText(base64Audio, activeKey!);
+            const { ciphertext, iv } = await encryptText(base64Audio, activeKey);
 
             const now = new Date();
             const expiresAt =
@@ -846,6 +968,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ciphertext,
               iv,
               keyFingerprint: currentUser.keyFingerprint || '',
+              keyEpoch: epoch,
+              mediaType: 'voice',
               status: 'sent',
               timestamp: now.toISOString(),
               isVoiceNote: true,
@@ -853,7 +977,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
               expiresAt,
             };
 
-            await sendEncryptedMessage(currentConvId, newMsg);
+            try {
+              if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                throw new Error('Offline');
+              }
+              await sendEncryptedMessage(currentConvId, newMsg);
+            } catch {
+              enqueueOfflineMessage(currentConvId, newMsg);
+              setInlineError('Offline — Voice note queued locally.');
+            }
           } catch {
             setInlineError('Could not encrypt or send voice note.');
           } finally {
@@ -1071,27 +1203,47 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   }, [decryptedMessages, filterStarredOnly, searchQuery, currentUser.uid]);
 
-  // Search text highlighter
+  // Safe text renderer with http(s) link detection & search term highlighting (zero dangerouslySetInnerHTML)
   const renderHighlightedText = (text: string) => {
     const q = searchQuery.trim();
-    if (!q) return text;
-    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(${escaped})`, 'gi');
-    const parts = text.split(regex);
-    return parts.map((part, idx) =>
-      part.toLowerCase() === q.toLowerCase() ? (
-        <mark
+    const renderPlainSegment = (segmentText: string, keyPrefix: string) => {
+      if (!q) return segmentText;
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(${escaped})`, 'gi');
+      const parts = segmentText.split(regex);
+      return parts.map((part, idx) =>
+        part.toLowerCase() === q.toLowerCase() ? (
+          <mark
+            key={`${keyPrefix}_${idx}`}
+            className="rounded px-0.5"
+            style={{
+              backgroundColor: 'var(--mrs-warning-bg)',
+              color: 'var(--mrs-warning-text)',
+            }}
+          >
+            {part}
+          </mark>
+        ) : (
+          <React.Fragment key={`${keyPrefix}_${idx}`}>{part}</React.Fragment>
+        )
+      );
+    };
+
+    const segments = parseSafeUrls(text);
+    return segments.map((seg, idx) =>
+      seg.href ? (
+        <a
           key={idx}
-          className="rounded px-0.5"
-          style={{
-            backgroundColor: 'var(--mrs-warning-bg)',
-            color: 'var(--mrs-warning-text)',
-          }}
+          href={seg.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-medium hover:opacity-80"
+          style={{ color: 'var(--mrs-primary)' }}
         >
-          {part}
-        </mark>
+          {renderPlainSegment(seg.text, `u${idx}`)}
+        </a>
       ) : (
-        <React.Fragment key={idx}>{part}</React.Fragment>
+        <React.Fragment key={idx}>{renderPlainSegment(seg.text, `t${idx}`)}</React.Fragment>
       )
     );
   };
@@ -1860,11 +2012,119 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
+            {/* MITM Key-Change Alert Banner */}
+            {peerKeyStatus?.status === 'changed' && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs"
+                style={{
+                  backgroundColor: 'var(--mrs-warning-bg)',
+                  borderColor: 'var(--mrs-warning)',
+                  color: 'var(--mrs-warning-text)',
+                }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--mrs-danger)]" />
+                  <div>
+                    <p className="font-bold">{t('keyChangedBanner')}</p>
+                    <p className="text-[11px] opacity-90">{t('keyChangedSub')}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onVerifySafetyNumber(activePeer)}
+                    className="rounded-lg bg-[var(--mrs-primary)] px-2.5 py-1 text-[11px] font-bold text-white"
+                  >
+                    {t('verifySafetyNumber')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activePeer.keyFingerprint) {
+                        trustNewPeerKey(currentUser.uid, activePeer.uid, activePeer.keyFingerprint, true);
+                        setPeerKeyStatus(
+                          checkPeerKeyStatus(currentUser.uid, activePeer.uid, activePeer.keyFingerprint)
+                        );
+                      }
+                    }}
+                    className="rounded-lg border border-[var(--mrs-border-strong)] bg-[var(--mrs-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--mrs-text)]"
+                  >
+                    {t('trustNewKey')}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Main Stream + Right Info Panel */}
             <div className="flex flex-1 min-w-0 overflow-hidden relative">
-              <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
+              <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden relative">
+                {currentConvId &&
+                loadVaultConfig().pinEnabled &&
+                loadVaultConfig().lockedChatIds.includes(currentConvId) &&
+                !unlockedChatIds[currentConvId] ? (
+                  <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+                    <div
+                      className="max-w-xs w-full rounded-2xl border p-6 shadow-xl space-y-3"
+                      style={{
+                        backgroundColor: 'var(--mrs-surface)',
+                        borderColor: 'var(--mrs-border-strong)',
+                      }}
+                    >
+                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--mrs-selected)] text-[var(--mrs-primary)]">
+                        <Lock className="h-6 w-6" />
+                      </div>
+                      <h4 className="font-mono text-sm font-bold">Chat Locked Behind PIN</h4>
+                      <p className="text-[11px]" style={{ color: 'var(--mrs-text-secondary)' }}>
+                        Enter your 6-digit vault PIN to open this private thread.
+                      </p>
+                      <input
+                        type="password"
+                        maxLength={6}
+                        inputMode="numeric"
+                        value={chatPinInput}
+                        onChange={(e) => {
+                          setChatPinInput(e.target.value.replace(/\D/g, ''));
+                          setChatPinError(null);
+                        }}
+                        placeholder="6-digit PIN"
+                        className="w-full rounded-xl border px-3 py-2 text-center font-mono text-sm tracking-[0.4em]"
+                        style={{
+                          backgroundColor: 'var(--mrs-input-bg)',
+                          borderColor: 'var(--mrs-input-border)',
+                          color: 'var(--mrs-input-text)',
+                        }}
+                      />
+                      {chatPinError && (
+                        <p className="text-[11px] font-semibold text-[var(--mrs-danger)]">{chatPinError}</p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await verifySixDigitPin(chatPinInput);
+                          if (res.success) {
+                            setUnlockedChatIds((prev) => ({ ...prev, [currentConvId]: true }));
+                            setChatPinInput('');
+                            setChatPinError(null);
+                          } else {
+                            setChatPinError('Incorrect PIN.');
+                          }
+                        }}
+                        className="w-full rounded-xl py-2 text-xs font-bold text-white"
+                        style={{ backgroundColor: 'var(--mrs-primary)' }}
+                      >
+                        Unlock Chat
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                <>
                 <div
                   ref={messagesScrollRef}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    setShowScrollToBottom(distFromBottom > 180);
+                  }}
                   className={`flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 ${
                     useTintedSurface ? 'mrs-chat-surface-tinted' : 'mrs-chat-surface'
                   }`}
@@ -2014,13 +2274,60 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 </div>
                               )}
 
-                              {msg.isVoiceNote && !isDeletedEveryone ? (
+                              {msg.viewOnce && !isDeletedEveryone ? (
+                                (() => {
+                                  const alreadyViewed =
+                                    Boolean(msg.viewedBy?.includes(currentUser.uid)) ||
+                                    Boolean(locallyViewedOnceIds[msg.id]);
+                                  if (isMine) {
+                                    return (
+                                      <div className="flex items-center gap-2 text-xs italic opacity-85">
+                                        <Eye className="h-4 w-4 shrink-0" />
+                                        <span>{t('viewOnceLabel')} sent</span>
+                                      </div>
+                                    );
+                                  }
+                                  if (alreadyViewed) {
+                                    return (
+                                      <div className="flex items-center gap-2 text-xs italic opacity-75">
+                                        <EyeOff className="h-4 w-4 shrink-0" />
+                                        <span>{t('viewOnceOpened')}</span>
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setViewOnceModalMsg(msg);
+                                        setLocallyViewedOnceIds((prev) => ({ ...prev, [msg.id]: true }));
+                                        if (currentConvId) {
+                                          void markViewOnceOpened(currentConvId, msg.id, currentUser.uid);
+                                        }
+                                      }}
+                                      className="flex items-center gap-2 rounded-xl border border-[var(--mrs-primary)]/40 bg-[var(--mrs-selected)] px-3 py-1.5 text-xs font-bold text-[var(--mrs-selected-text)] hover:opacity-90 transition"
+                                    >
+                                      <Eye className="h-4 w-4" />
+                                      <span>{t('viewOnceLabel')} — Tap to View</span>
+                                    </button>
+                                  );
+                                })()
+                              ) : msg.isVoiceNote && !isDeletedEveryone ? (
                                 <div className="py-1">
                                   <AudioPlayer
                                     audioSrc={msg.decryptedContent || ''}
                                     durationSecs={msg.voiceDurationSeconds || 0}
                                   />
                                 </div>
+                              ) : msg.mediaType === 'image' &&
+                                !msg.hasAttachment &&
+                                msg.decryptedContent?.startsWith('data:image/') &&
+                                !isDeletedEveryone ? (
+                                <img
+                                  src={msg.decryptedContent}
+                                  alt="Encrypted media"
+                                  className="max-h-64 w-full rounded-xl object-contain border border-[var(--mrs-border)] bg-black/20"
+                                />
                               ) : msg.hasAttachment && !isDeletedEveryone ? (
                                 <div
                                   className="mb-1.5 rounded-xl border p-2.5"
@@ -2289,6 +2596,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <div ref={messagesEndRef} />
                 </div>
 
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                    className="absolute bottom-20 right-4 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--mrs-border-strong)] bg-[var(--mrs-surface)] text-[var(--mrs-text)] shadow-lg hover:bg-[var(--mrs-hover)] transition"
+                    title="Scroll to latest messages"
+                    aria-label="Scroll to bottom"
+                  >
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                )}
+
                 {/* Inline Error Banner */}
                 {inlineError && (
                   <div
@@ -2436,12 +2755,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       e.preventDefault();
                       submitMessage();
                     }}
-                    className="relative flex items-end gap-2 border-t p-2.5 sm:p-3"
+                    className="relative flex items-end gap-1.5 sm:gap-2 border-t p-2.5 sm:p-3"
                     style={{
                       backgroundColor: 'var(--mrs-surface)',
                       borderColor: 'var(--mrs-border)',
                     }}
                   >
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleQuickPhotoSelect}
+                      className="hidden"
+                    />
+
                     <button
                       type="button"
                       onClick={() => setShowEmojiPicker(!showEmojiPicker)}
@@ -2486,19 +2814,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <Paperclip className="h-5 w-5" />
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="rounded-lg p-2 transition shrink-0"
+                      style={{ color: 'var(--mrs-text-secondary)' }}
+                      title="Send Compressed Encrypted Photo (<300 KB)"
+                    >
+                      <Camera className="h-5 w-5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsViewOnceComposer((prev) => !prev)}
+                      className="rounded-lg p-2 transition shrink-0"
+                      style={{
+                        backgroundColor: isViewOnceComposer ? 'var(--mrs-selected)' : 'transparent',
+                        color: isViewOnceComposer ? 'var(--mrs-primary)' : 'var(--mrs-text-secondary)',
+                      }}
+                      title={isViewOnceComposer ? 'View-Once Active' : 'Toggle View-Once'}
+                    >
+                      <Eye className="h-5 w-5" />
+                    </button>
+
                     <textarea
                       ref={textareaRef}
                       rows={1}
                       value={inputText}
                       onChange={handleInputChange}
                       onKeyDown={handleComposerKeyDown}
-                      placeholder="Type an encrypted message (Enter to send, Shift+Enter for new line)..."
+                      placeholder={
+                        isViewOnceComposer
+                          ? 'Type a View-Once encrypted message...'
+                          : 'Type an encrypted message (Enter to send, Shift+Enter for new line)...'
+                      }
                       disabled={isSending}
                       className="flex-1 rounded-xl border px-3.5 py-2 text-xs resize-none focus:outline-none max-h-[120px]"
                       style={{
                         backgroundColor: 'var(--mrs-input-bg)',
                         color: 'var(--mrs-input-text)',
-                        borderColor: 'var(--mrs-input-border)',
+                        borderColor: isViewOnceComposer ? 'var(--mrs-primary)' : 'var(--mrs-input-border)',
                       }}
                     />
 
@@ -2531,6 +2886,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </button>
                     )}
                   </form>
+                )}
+                </>
                 )}
               </div>
 
@@ -2879,6 +3236,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <span>{currentArchived ? 'Unarchive Chat' : 'Archive Chat'}</span>
                           </button>
                         </>
+                      )}
+
+                      {currentConvId && loadVaultConfig().pinEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            toggleChatPinLock(currentConvId);
+                            setVaultVersion((v) => v + 1);
+                          }}
+                          data-vault-ver={vaultVersion}
+                          className="w-full flex items-center justify-between p-2.5 rounded-xl font-semibold"
+                          style={{ color: 'var(--mrs-primary)' }}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Lock className="h-4 w-4" />
+                            <span>Secret Chat PIN Lock</span>
+                          </div>
+                          <span className="text-[11px] font-mono">
+                            {loadVaultConfig().lockedChatIds.includes(currentConvId) ? 'Locked' : 'Off'}
+                          </span>
+                        </button>
                       )}
 
                       <button
@@ -3379,11 +3757,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       )}
+      {/* ================= VIEW-ONCE MODAL ================= */}
+      {viewOnceModalMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div
+            className="w-full max-w-md rounded-2xl border p-5 shadow-2xl space-y-4"
+            style={{
+              backgroundColor: 'var(--mrs-surface)',
+              borderColor: 'var(--mrs-border-strong)',
+            }}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--mrs-border)] pb-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--mrs-primary)]">
+                <Eye className="h-4 w-4" />
+                <span>{t('viewOnceLabel')}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewOnceModalMsg(null)}
+                className="rounded-lg p-1 text-[var(--mrs-text-secondary)] hover:bg-[var(--mrs-hover)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {viewOnceModalMsg.mediaType === 'image' &&
+            viewOnceModalMsg.decryptedContent?.startsWith('data:image/') ? (
+              <img
+                src={viewOnceModalMsg.decryptedContent}
+                alt="View once encrypted photo"
+                className="max-h-96 w-full rounded-xl object-contain bg-black"
+              />
+            ) : (
+              <p className="rounded-xl border border-[var(--mrs-border)] bg-[var(--mrs-secondary-panel)] p-4 text-sm whitespace-pre-wrap break-words">
+                {viewOnceModalMsg.decryptedContent}
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setViewOnceModalMsg(null)}
+              className="w-full rounded-xl py-2.5 text-xs font-bold text-white"
+              style={{ backgroundColor: 'var(--mrs-primary)' }}
+            >
+              Close & Clear From View
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
-// Subcomponent: Real Voice Note Audio Player
+// Subcomponent: Real Voice Note Audio Player with 1x / 1.5x / 2x Playback Speed
 interface AudioPlayerProps {
   audioSrc: string;
   durationSecs: number;
@@ -3392,6 +3818,7 @@ interface AudioPlayerProps {
 const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioSrc, durationSecs }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -3413,15 +3840,26 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioSrc, durationSecs }) => 
     };
   }, []);
 
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
   const togglePlay = () => {
     if (!audioRef.current) return;
     if (isPlaying) {
       audioRef.current.pause();
       setIsPlaying(false);
     } else {
+      audioRef.current.playbackRate = playbackRate;
       audioRef.current.play().catch(() => {});
       setIsPlaying(true);
     }
+  };
+
+  const cycleSpeed = () => {
+    setPlaybackRate((prev) => (prev === 1 ? 1.5 : prev === 1.5 ? 2 : 1));
   };
 
   const formatSecs = (s: number) => {
@@ -3436,7 +3874,7 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioSrc, durationSecs }) => 
   );
 
   return (
-    <div className="flex items-center gap-3 w-56 py-1">
+    <div className="flex items-center gap-2.5 w-64 py-1">
       {hasValidAudio && <audio ref={audioRef} src={audioSrc} preload="metadata" />}
 
       <button
@@ -3473,6 +3911,15 @@ const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioSrc, durationSecs }) => 
           <span>{formatSecs(durationSecs)}</span>
         </div>
       </div>
+
+      <button
+        type="button"
+        onClick={cycleSpeed}
+        className="rounded-lg border border-[var(--mrs-border)] bg-[var(--mrs-secondary-panel)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--mrs-text)] hover:bg-[var(--mrs-hover)] shrink-0"
+        title="Playback speed (1x / 1.5x / 2x)"
+      >
+        {playbackRate}x
+      </button>
     </div>
   );
 };

@@ -120,7 +120,11 @@
         "readAt": { "type": "string", "maxLength": 40 },
         "expiresAt": { "type": "string", "maxLength": 40 },
         "deletedFor": { "type": "array" },
-        "deletedForEveryone": { "type": "boolean" }
+        "deletedForEveryone": { "type": "boolean" },
+        "keyEpoch": { "type": "number" },
+        "mediaType": { "type": "string", "maxLength": 32 },
+        "viewOnce": { "type": "boolean" },
+        "viewedBy": { "type": "array" }
       },
       "required": ["id", "conversationId", "senderUid", "senderMrsId", "recipientUid", "ciphertext", "iv", "keyFingerprint", "status", "timestamp"]
     },
@@ -138,7 +142,10 @@
         "fileSizeBytes": { "type": "number" },
         "encryptedPayload": { "type": "string", "maxLength": 850000 },
         "iv": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "maxLength": 40 }
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "wrappedFileKey": { "type": "string", "maxLength": 512 },
+        "wrappedFileKeyIv": { "type": "string", "maxLength": 128 },
+        "viewOnce": { "type": "boolean" }
       },
       "required": ["attachmentId", "conversationId", "senderUid", "recipientUid", "fileNameEncrypted", "fileType", "fileSizeBytes", "encryptedPayload", "iv", "createdAt"]
     },

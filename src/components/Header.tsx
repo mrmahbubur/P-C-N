@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { MRSUser } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useI18n } from '../i18n/translations';
 import {
   Shield,
+  ShieldAlert,
   Phone,
   PhoneCall,
   Sliders,
@@ -16,6 +18,7 @@ import {
   X,
   Sun,
   Moon,
+  Lock,
 } from 'lucide-react';
 
 export type MainNavTab =
@@ -36,6 +39,9 @@ interface HeaderProps {
   missedCallsTotal?: number;
   theme?: string;
   setTheme?: (theme: string) => void;
+  canLockApp?: boolean;
+  onLockApp?: () => void;
+  onPanicWipe?: () => Promise<void>;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -49,9 +55,28 @@ export const Header: React.FC<HeaderProps> = ({
   missedCallsTotal = 0,
   theme = 'system',
   setTheme,
+  canLockApp = false,
+  onLockApp,
+  onPanicWipe,
 }) => {
+  const { lang, setLanguage, t } = useI18n();
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showPanicModal, setShowPanicModal] = useState(false);
+  const [isWiping, setIsWiping] = useState(false);
+  const logoTapsRef = useRef<number[]>([]);
   const totalAlerts = unreadTotal + missedCallsTotal;
+
+  const handleBrandClick = () => {
+    const now = Date.now();
+    const recent = [...logoTapsRef.current.filter((ts) => now - ts < 1200), now];
+    logoTapsRef.current = recent;
+    if (recent.length >= 3 && onPanicWipe) {
+      logoTapsRef.current = [];
+      setShowPanicModal(true);
+      return;
+    }
+    setActiveTab('chats');
+  };
 
   const isDarkEffective =
     theme === 'dark' ||
@@ -68,32 +93,32 @@ export const Header: React.FC<HeaderProps> = ({
   }[] = [
     {
       id: 'chats',
-      label: 'Chats',
+      label: t('chats'),
       icon: MessageSquare,
       badge: unreadTotal > 0 ? unreadTotal : undefined,
       badgeTone: 'primary',
     },
     {
       id: 'calls',
-      label: 'Calls',
+      label: t('calls'),
       icon: Phone,
       badge: missedCallsTotal > 0 ? missedCallsTotal : undefined,
       badgeTone: 'danger',
     },
-    { id: 'status', label: 'Status', icon: Radio },
+    { id: 'status', label: t('status'), icon: Radio },
     { id: 'contacts', label: 'Contacts', icon: UserCheck },
-    { id: 'settings', label: 'Settings', icon: Sliders },
+    { id: 'settings', label: t('settings'), icon: Sliders },
   ];
 
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--mrs-border)] bg-[var(--mrs-surface)]">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-3 py-2 sm:px-6">
-        {/* Brand - Clickable to return to Chats */}
+        {/* Brand - Single click returns to Chats, triple-tap opens Emergency Panic Wipe */}
         <button
           type="button"
-          onClick={() => setActiveTab('chats')}
+          onClick={handleBrandClick}
           className="group flex items-center gap-3 text-left transition hover:opacity-90"
-          title="M R S — Return to Chats"
+          title="M R S — Return to Chats (Triple-tap for Emergency Panic Wipe)"
         >
           <div className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--mrs-border-strong)] bg-[#101C35]">
             <img
@@ -168,6 +193,29 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <PhoneCall className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Call in Progress</span>
+            </button>
+          )}
+
+          {/* Language toggle (EN / বাংলা) */}
+          <button
+            type="button"
+            onClick={() => setLanguage(lang === 'en' ? 'bn' : 'en')}
+            className="flex h-9 items-center justify-center rounded-xl border border-[var(--mrs-border)] bg-[var(--mrs-secondary-panel)] px-2.5 text-[11px] font-bold text-[var(--mrs-text-secondary)] hover:bg-[var(--mrs-hover)] hover:text-[var(--mrs-text)] transition"
+            title="Switch Language (English / বাংলা)"
+          >
+            {lang === 'en' ? 'বাং' : 'EN'}
+          </button>
+
+          {/* Manual Lock Button when PIN or Disguise Mode configured */}
+          {canLockApp && onLockApp && (
+            <button
+              type="button"
+              onClick={onLockApp}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--mrs-border)] bg-[var(--mrs-secondary-panel)] text-[var(--mrs-text-secondary)] hover:bg-[var(--mrs-hover)] hover:text-[var(--mrs-primary)] transition"
+              title={t('lockApp')}
+              aria-label={t('lockApp')}
+            >
+              <Lock className="h-4 w-4" />
             </button>
           )}
 
@@ -334,6 +382,46 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         </div>
       </div>
+
+      {showPanicModal && onPanicWipe && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--mrs-danger)]/50 bg-[var(--mrs-surface)] p-5 shadow-2xl space-y-3">
+            <div className="flex items-center gap-2 text-[var(--mrs-danger)] font-bold text-sm">
+              <ShieldAlert className="h-5 w-5 shrink-0" />
+              <span>{t('panicWipeTitle')}</span>
+            </div>
+            <p className="text-xs text-[var(--mrs-text-secondary)] leading-relaxed">
+              {t('panicWipeDesc')}
+            </p>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isWiping}
+                onClick={() => setShowPanicModal(false)}
+                className="flex-1 rounded-xl border border-[var(--mrs-border)] py-2 text-xs font-semibold text-[var(--mrs-text)] hover:bg-[var(--mrs-hover)] transition"
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={isWiping}
+                onClick={async () => {
+                  setIsWiping(true);
+                  try {
+                    await onPanicWipe();
+                  } finally {
+                    setIsWiping(false);
+                    setShowPanicModal(false);
+                  }
+                }}
+                className="flex-1 rounded-xl bg-[var(--mrs-danger)] py-2 text-xs font-bold text-white hover:opacity-90 transition disabled:opacity-50"
+              >
+                {isWiping ? 'Wiping...' : t('panicWipeConfirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

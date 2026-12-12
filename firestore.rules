@@ -194,7 +194,8 @@ service cloud.firestore {
           'replyToMessageId', 'replyToSnippet', 'hasAttachment', 'attachmentId',
           'isVoiceNote', 'voiceDurationSeconds', 'isEdited', 'editedAt',
           'forwarded', 'reactions', 'starredBy', 'status', 'timestamp',
-          'deliveredAt', 'readAt', 'expiresAt', 'deletedFor', 'deletedForEveryone'
+          'deliveredAt', 'readAt', 'expiresAt', 'deletedFor', 'deletedForEveryone',
+          'keyEpoch', 'mediaType', 'viewOnce', 'viewedBy'
         ])
         && data.id == messageId
         && data.conversationId == conversationId
@@ -223,7 +224,11 @@ service cloud.firestore {
         && (!('readAt' in data) || isValidIsoTimestamp(data.readAt))
         && (!('expiresAt' in data) || isValidIsoTimestamp(data.expiresAt))
         && (!('deletedFor' in data) || (data.deletedFor is list && data.deletedFor.size() <= 2))
-        && (!('deletedForEveryone' in data) || data.deletedForEveryone is bool);
+        && (!('deletedForEveryone' in data) || data.deletedForEveryone is bool)
+        && (!('keyEpoch' in data) || (data.keyEpoch is number && data.keyEpoch >= 0 && data.keyEpoch <= 100000))
+        && (!('mediaType' in data) || data.mediaType in ['text', 'image', 'voice', 'file'])
+        && (!('viewOnce' in data) || data.viewOnce is bool)
+        && (!('viewedBy' in data) || (data.viewedBy is list && data.viewedBy.size() <= 2));
     }
 
     function isValidAttachment(data, attachmentId) {
@@ -235,7 +240,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'attachmentId', 'conversationId', 'senderUid', 'recipientUid',
           'fileNameEncrypted', 'fileType', 'fileSizeBytes', 'encryptedPayload',
-          'iv', 'createdAt'
+          'iv', 'createdAt', 'wrappedFileKey', 'wrappedFileKeyIv', 'viewOnce'
         ])
         && data.attachmentId == attachmentId
         && isValidId(data.attachmentId)
@@ -249,7 +254,10 @@ service cloud.firestore {
         && data.fileSizeBytes <= 26214400
         && isValidStringBounds(data.encryptedPayload, 1, 850000)
         && isValidStringBounds(data.iv, 1, 128)
-        && isValidIsoTimestamp(data.createdAt);
+        && isValidIsoTimestamp(data.createdAt)
+        && (!('wrappedFileKey' in data) || isValidStringBounds(data.wrappedFileKey, 0, 512))
+        && (!('wrappedFileKeyIv' in data) || isValidStringBounds(data.wrappedFileKeyIv, 0, 128))
+        && (!('viewOnce' in data) || data.viewOnce is bool);
     }
 
     function isValidStatusUpdate(data, statusId) {
@@ -518,12 +526,15 @@ service cloud.firestore {
             ||
             (
               request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'status', 'deliveredAt', 'readAt', 'reactions', 'starredBy', 'deletedFor'
+                'status', 'deliveredAt', 'readAt', 'reactions', 'starredBy', 'deletedFor', 'viewedBy'
               ])
             )
           )
           && isConversationParticipant(conversationId);
-        allow delete: if false;
+        allow delete: if isValidId(messageId)
+          && isSignedIn()
+          && resource.data.senderUid == request.auth.uid
+          && isConversationParticipant(conversationId);
       }
     }
 

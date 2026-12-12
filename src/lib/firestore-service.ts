@@ -653,6 +653,26 @@ export async function deleteMessageForUser(
   }
 }
 
+export async function markViewOnceOpened(
+  convId: string,
+  msgId: string,
+  currentUid: string
+): Promise<void> {
+  try {
+    const msgRef = doc(db, 'conversations', convId, 'messages', msgId);
+    const snap = await getDoc(msgRef);
+    if (!snap.exists()) return;
+    const viewedBy: string[] = snap.data()?.viewedBy || [];
+    if (!viewedBy.includes(currentUid)) {
+      await updateDoc(msgRef, {
+        viewedBy: [...viewedBy, currentUid],
+      });
+    }
+  } catch (err) {
+    console.warn('[ViewOnce Update Error]', err);
+  }
+}
+
 export async function clearConversationMessages(
   convId: string,
   currentUid: string
