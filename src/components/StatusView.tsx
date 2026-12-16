@@ -412,7 +412,7 @@ export const StatusView: React.FC<StatusViewProps> = ({
         recipientMrsId: authorUser.mrsId,
         ciphertext: encrypted.ciphertext,
         iv: encrypted.iv,
-        keyFingerprint: currentUser.keyFingerprint,
+        keyFingerprint: currentUser.keyFingerprint || 'device-local-key',
         status: 'sent',
         timestamp: new Date().toISOString(),
         deletedFor: [],

@@ -5,7 +5,7 @@
  */
 
 import type { EncryptedMessage } from '../types';
-import { sendEncryptedMessage } from './firestore-service';
+import { sendEncryptedMessage, stripUndefinedFields } from './firestore-service';
 
 const OUTBOX_STORAGE_KEY = 'mrs_offline_outbox_v1';
 
@@ -67,10 +67,12 @@ export function enqueueOfflineMessage(
   conversationId: string,
   message: Omit<EncryptedMessage, 'id' | 'decryptedContent' | 'decryptionError'>
 ): QueuedEncryptedMessage {
-  const sanitizedMessage: Omit<EncryptedMessage, 'id' | 'decryptedContent' | 'decryptionError'> = {
-    ...message,
-    status: 'sending',
-  };
+  const sanitizedMessage: Omit<EncryptedMessage, 'id' | 'decryptedContent' | 'decryptionError'> =
+    stripUndefinedFields({
+      ...message,
+      keyFingerprint: message.keyFingerprint?.trim() ? message.keyFingerprint : 'device-local-key',
+      status: 'sending',
+    });
   const item: QueuedEncryptedMessage = {
     localId: `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     conversationId,
@@ -113,10 +115,16 @@ export async function flushOfflineQueue(): Promise<number> {
       }
 
       try {
-        await sendEncryptedMessage(entry.conversationId, {
-          ...entry.message,
-          status: 'sent',
-        });
+        await sendEncryptedMessage(
+          entry.conversationId,
+          stripUndefinedFields({
+            ...entry.message,
+            keyFingerprint: entry.message.keyFingerprint?.trim()
+              ? entry.message.keyFingerprint
+              : 'device-local-key',
+            status: 'sent',
+          })
+        );
         sentCount += 1;
       } catch {
         const nextAttempts = entry.attempts + 1;

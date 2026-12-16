@@ -172,6 +172,9 @@ export default function App() {
   });
 
   const pendingCallFromNotificationRef = useRef<string | null>(null);
+  const currentCallRef = useRef<CallSession | null>(null);
+  currentCallRef.current = currentCall;
+  const dismissedCallIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((text: string, type: 'error' | 'info' = 'error') => {
     setAppToast({ type, text });
@@ -261,9 +264,24 @@ export default function App() {
             const fbPass = getStoredValue('mrs_session_fb_pass');
 
             if (fbPass) {
-              signInWithEmailAndPassword(auth, fbEmail, fbPass).catch((e) => {
-                console.warn('[Firebase Auth Restore]', e?.message || e);
-              });
+              try {
+                await signInWithEmailAndPassword(auth, fbEmail, fbPass);
+                // onAuthStateChanged will immediately re-fire with the authenticated fbUser
+                return;
+              } catch (restoreAuthErr: unknown) {
+                const code =
+                  typeof restoreAuthErr === 'object' && restoreAuthErr !== null && 'code' in restoreAuthErr
+                    ? String((restoreAuthErr as { code?: unknown }).code)
+                    : '';
+                console.warn('[Firebase Auth Restore]', code || restoreAuthErr);
+                if (code && code !== 'auth/network-request-failed') {
+                  clearAllSessionStorage();
+                  setCurrentUser(null);
+                  setLocalPrivateKey(null);
+                  setIsLoadingAuth(false);
+                  return;
+                }
+              }
             }
 
             let keyPair = await loadKeyPairFromIndexedDB(user.uid);
@@ -275,7 +293,6 @@ export default function App() {
             }
             setLocalPrivateKey(keyPair.privateKey);
             setCurrentUser(user);
-            updateUserStatus(user.uid, 'online');
             setIsLoadingAuth(false);
             return;
           } catch (restoreErr) {
@@ -451,13 +468,15 @@ export default function App() {
     if (!currentUser) return;
 
     const unsubscribe = subscribeToIncomingCalls(currentUser, (session) => {
-      if (!currentCall || currentCall.callId !== session.callId) {
+      if (dismissedCallIdsRef.current.has(session.callId)) return;
+      const active = currentCallRef.current;
+      if (!active || active.callId !== session.callId) {
         setCurrentCall(session);
       }
     });
 
     return () => unsubscribe?.();
-  }, [currentUser, currentCall]);
+  }, [currentUser]);
 
   // Handle deep-linked incoming call from push notification (?incomingCall= or SW postMessage)
   useEffect(() => {
@@ -640,8 +659,16 @@ export default function App() {
       }
 
       const newSession: CallSession = {
-        ...inviteRes.call,
+        callId: inviteRes.call.callId,
+        callerUid: inviteRes.call.callerUid,
+        callerMrsId: inviteRes.call.callerMrsId,
+        ...(inviteRes.call.callerName ? { callerName: inviteRes.call.callerName } : {}),
+        calleeUid: inviteRes.call.calleeUid,
+        calleeMrsId: inviteRes.call.calleeMrsId,
+        ...(inviteRes.call.calleeName ? { calleeName: inviteRes.call.calleeName } : {}),
+        type: inviteRes.call.type,
         status: 'initiating',
+        createdAt: inviteRes.call.createdAt,
       };
 
       await createCallSession(newSession);
@@ -873,7 +900,10 @@ export default function App() {
                 currentCall={currentCall}
                 currentUser={currentUser}
                 directory={directory}
-                onClose={() => setCurrentCall(null)}
+                onClose={() => {
+                  dismissedCallIdsRef.current.add(currentCall.callId);
+                  setCurrentCall(null);
+                }}
               />
             )}
 

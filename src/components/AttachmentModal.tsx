@@ -141,7 +141,8 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
       // 2. Client-side Per-File Fresh AES-256-GCM encryption + wrapping raw key under channel key
       const { encryptedPayload, iv, wrappedFileKey, wrappedFileKeyIv } =
         await encryptFileWithFreshKey(payloadBuffer, sharedKey);
-      const encryptedFileName = (await encryptText(file.name, sharedKey)).ciphertext;
+      const encryptedNameObj = await encryptText(file.name, sharedKey);
+      const encryptedFileName = `${encryptedNameObj.iv}:${encryptedNameObj.ciphertext}`;
 
       setUploadProgress(80);
       const attachmentId = `att_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
@@ -153,6 +154,7 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
           attachmentId,
           conversationId,
           recipientUid: peerUser.uid,
+          allowedUids: [peerUser.uid],
           encryptedPayload,
         }),
         signal: abortControllerRef.current.signal,
@@ -192,7 +194,7 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
         recipientMrsId: peerUser.mrsId,
         ciphertext: msgCipher.ciphertext,
         iv: msgCipher.iv,
-        keyFingerprint: currentUser.keyFingerprint,
+        keyFingerprint: currentUser.keyFingerprint || 'device-local-key',
         hasAttachment: true,
         attachmentId,
         mediaType: effectiveType.startsWith('image/') ? 'image' : 'file',
@@ -259,7 +261,14 @@ export const AttachmentModal: React.FC<AttachmentModalProps> = ({
 
     let fileName = 'decrypted_file';
     try {
-      fileName = await decryptText(att.fileNameEncrypted, att.iv, sharedKey);
+      const sepIdx = att.fileNameEncrypted.indexOf(':');
+      if (sepIdx > 0) {
+        const nameIv = att.fileNameEncrypted.slice(0, sepIdx);
+        const nameCipher = att.fileNameEncrypted.slice(sepIdx + 1);
+        fileName = await decryptText(nameCipher, nameIv, sharedKey);
+      } else {
+        fileName = await decryptText(att.fileNameEncrypted, att.iv, sharedKey);
+      }
     } catch {
       // ignore fallback filename error
     }

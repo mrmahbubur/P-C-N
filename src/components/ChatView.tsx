@@ -222,6 +222,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const typingTimeoutRef = useRef<number | null>(null);
   const shouldScrollToBottomRef = useRef(true);
   const autoRepairedPeersRef = useRef<Set<string>>(new Set());
+  const rawMessagesRef = useRef<EncryptedMessage[]>([]);
 
   const { t } = useI18n();
   const [peerKeyStatus, setPeerKeyStatus] = useState<PeerKeyCheckResult | null>(null);
@@ -424,12 +425,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Subscribe to messages & update delivery/read receipts
   useEffect(() => {
     if (!currentConvId) {
+      rawMessagesRef.current = [];
       setRawMessages([]);
       setDecryptedMessages([]);
       return;
     }
 
     const unsubscribe = subscribeToMessages(currentConvId, (msgs) => {
+      rawMessagesRef.current = msgs;
       setRawMessages(msgs);
       if (msgs.length < 50) {
         setHasMoreOlder(false);
@@ -453,7 +456,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible' && currentConvId && activePeer) {
-        markMessagesAsRead(currentConvId, rawMessages, currentUser, true);
+        markMessagesAsRead(currentConvId, rawMessagesRef.current, currentUser, true);
       }
     };
 
@@ -465,7 +468,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentConvId, activePeer, currentUser]);
 
   // Combine older paged messages + live tail + optimistic pending messages
@@ -736,16 +738,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         recipientMrsId: activePeer.mrsId,
         ciphertext,
         iv,
-        keyFingerprint: currentUser.keyFingerprint || '',
+        keyFingerprint: currentUser.keyFingerprint || 'device-local-key',
         keyEpoch: epoch,
         mediaType: 'text',
-        viewOnce: viewOnceFlag || undefined,
-        viewedBy: viewOnceFlag ? [] : undefined,
+        ...(viewOnceFlag ? { viewOnce: true, viewedBy: [] } : {}),
         status: 'sent',
         timestamp: now.toISOString(),
-        expiresAt,
-        replyToMessageId: replyingTo?.id,
-        replyToSnippet: replyingTo?.decryptedContent?.slice(0, 80),
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(replyingTo?.id ? { replyToMessageId: replyingTo.id } : {}),
+        ...(replyingTo?.decryptedContent
+          ? { replyToSnippet: replyingTo.decryptedContent.slice(0, 80) }
+          : {}),
       };
 
       const optimisticItem: EncryptedMessage & { plainFallback?: string } = {
@@ -809,14 +812,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         recipientMrsId: activePeer.mrsId,
         ciphertext,
         iv,
-        keyFingerprint: currentUser.keyFingerprint || '',
+        keyFingerprint: currentUser.keyFingerprint || 'device-local-key',
         keyEpoch: epoch,
         mediaType: 'image',
-        viewOnce: viewOnceFlag || undefined,
-        viewedBy: viewOnceFlag ? [] : undefined,
+        ...(viewOnceFlag ? { viewOnce: true, viewedBy: [] } : {}),
         status: 'sent',
         timestamp: now.toISOString(),
-        expiresAt,
+        ...(expiresAt ? { expiresAt } : {}),
       };
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -967,14 +969,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
               recipientMrsId: activePeer.mrsId,
               ciphertext,
               iv,
-              keyFingerprint: currentUser.keyFingerprint || '',
+              keyFingerprint: currentUser.keyFingerprint || 'device-local-key',
               keyEpoch: epoch,
               mediaType: 'voice',
               status: 'sent',
               timestamp: now.toISOString(),
               isVoiceNote: true,
               voiceDurationSeconds: durationSnapshot,
-              expiresAt,
+              ...(expiresAt ? { expiresAt } : {}),
             };
 
             try {
@@ -1026,12 +1028,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
         recipientMrsId: targetPeer.mrsId,
         ciphertext,
         iv,
-        keyFingerprint: currentUser.keyFingerprint || '',
+        keyFingerprint: currentUser.keyFingerprint || 'device-local-key',
         status: 'sent',
         timestamp: now,
         forwarded: true,
-        isVoiceNote: forwardingMessage.isVoiceNote,
-        voiceDurationSeconds: forwardingMessage.voiceDurationSeconds,
+        ...(forwardingMessage.isVoiceNote ? { isVoiceNote: true } : {}),
+        ...(typeof forwardingMessage.voiceDurationSeconds === 'number'
+          ? { voiceDurationSeconds: forwardingMessage.voiceDurationSeconds }
+          : {}),
       });
       setForwardingMessage(null);
       setActiveMessageMenuId(null);

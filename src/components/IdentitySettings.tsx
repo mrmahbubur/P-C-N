@@ -1042,7 +1042,9 @@ export const IdentitySettings: React.FC<IdentitySettingsProps> = ({
         const res = await fetch('/api/health');
         const data = await res.json();
         const rtt = Date.now() - t0;
-        const serverMs = data?.timestamp ? Date.parse(data.timestamp) : Date.now();
+        const rawServerTime = data?.timestamp || data?.time;
+        const parsedMs = rawServerTime ? Date.parse(rawServerTime) : NaN;
+        const serverMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
         const skewSec = Math.round(Math.abs(serverMs - Date.now()) / 1000);
         checks.push({
           name: 'System Clock Skew & API Health',

@@ -79,8 +79,13 @@ export const CallModal: React.FC<CallModalProps> = ({
   // Strict ICE candidate cursors preventing duplicate candidate ingestion on snapshots
   const callerCandIdxRef = useRef<number>(0);
   const calleeCandIdxRef = useRef<number>(0);
+  const initPromiseRef = useRef<Promise<void> | null>(null);
+  const callIdRef = useRef<string>(currentCall.callId);
+  const isCallerRef = useRef<boolean>(false);
 
   const isCaller = session.callerUid === currentUser.uid || session.callerMrsId === currentUser.mrsId;
+  callIdRef.current = session.callId;
+  isCallerRef.current = isCaller;
   const peerUid = isCaller ? session.calleeUid : session.callerUid;
   const peerUser = directory.find((u) => u.uid === peerUid || u.mrsId === (isCaller ? session.calleeMrsId : session.callerMrsId));
   const peerName = peerUser?.displayName || (isCaller ? session.calleeName || session.calleeMrsId : session.callerName || session.callerMrsId);
@@ -235,7 +240,7 @@ export const CallModal: React.FC<CallModalProps> = ({
       }
     }
 
-    initSignalingAndMedia();
+    initPromiseRef.current = initSignalingAndMedia();
 
     const unsubscribe = subscribeToCallSession(session.callId, async (updatedSession) => {
       if (isCancelled) return;
@@ -287,6 +292,7 @@ export const CallModal: React.FC<CallModalProps> = ({
 
     return () => {
       isCancelled = true;
+      initPromiseRef.current = null;
       unsubscribe?.();
       rtc.teardown();
       toneGenerator.stopRinging();
@@ -311,12 +317,12 @@ export const CallModal: React.FC<CallModalProps> = ({
   };
 
   const handleIceRestart = async () => {
-    if (!rtcRef.current?.peerConnection || !isCaller) return;
+    if (!rtcRef.current?.peerConnection || !isCallerRef.current) return;
     try {
       setIsReconnecting(true);
       const offer = await rtcRef.current.peerConnection.createOffer({ iceRestart: true });
       await rtcRef.current.peerConnection.setLocalDescription(offer);
-      await updateCallSession(session.callId, {
+      await updateCallSession(callIdRef.current, {
         offer: { type: offer.type, sdp: offer.sdp },
       });
     } catch (err) {
@@ -341,6 +347,10 @@ export const CallModal: React.FC<CallModalProps> = ({
         );
         setTimeout(() => onClose(), 1400);
         return;
+      }
+
+      if (initPromiseRef.current) {
+        await initPromiseRef.current.catch(() => {});
       }
 
       let rtc = rtcRef.current;

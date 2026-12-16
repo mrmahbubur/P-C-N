@@ -42,8 +42,10 @@ app.use((_req, res, next) => {
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
       "media-src 'self' data: blob:",
-      "connect-src 'self' ws: wss: https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.cloudfunctions.net",
+      "connect-src 'self' ws: wss: https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://*.gstatic.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.cloudfunctions.net",
       "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+      "worker-src 'self' blob:",
+      "manifest-src 'self'",
       "object-src 'none'",
       "base-uri 'self'",
     ].join('; ')
@@ -1406,6 +1408,7 @@ app.post('/api/admin/settings', requireAuth, requireAdmin, (req, res) => {
 
 app.get('/api/health', (_req, res) => {
   const vapidContract = checkVapidContract(VAPID_FILE, vapidKeys);
+  const nowIso = new Date().toISOString();
   res.json({
     status: 'online',
     system: 'M R S Private Communication Network',
@@ -1416,7 +1419,8 @@ app.get('/api/health', (_req, res) => {
       subjectType: vapidContract.subjectType,
       keySource: vapidContract.keySource,
     },
-    time: new Date().toISOString(),
+    time: nowIso,
+    timestamp: nowIso,
   });
 });
 
@@ -1558,7 +1562,7 @@ if (!fs.existsSync(ATTACHMENTS_DIR)) {
 }
 
 app.post('/api/attachments/upload', requireAuth, (req: AuthedRequest, res) => {
-  const { attachmentId, encryptedPayload, allowedUids } = req.body || {};
+  const { attachmentId, encryptedPayload, allowedUids, recipientUid } = req.body || {};
   if (!attachmentId || !encryptedPayload || typeof encryptedPayload !== 'string') {
     return res.status(400).json({ error: 'Missing attachmentId or encryptedPayload' });
   }
@@ -1567,12 +1571,26 @@ app.post('/api/attachments/upload', requireAuth, (req: AuthedRequest, res) => {
     return res.status(400).json({ error: 'Invalid attachment identifier' });
   }
 
+  const rawRequestedOwners = [
+    ...(Array.isArray(allowedUids) ? allowedUids.map(String) : []),
+    ...(typeof recipientUid === 'string' && recipientUid.trim() ? [recipientUid.trim()] : []),
+  ];
+  const accounts = loadAccounts();
+  const expandedRecipients = new Set<string>(rawRequestedOwners);
+  for (const candidateId of rawRequestedOwners) {
+    const match = accounts.find((a) => a.uid === candidateId || a.fbUid === candidateId);
+    if (match) {
+      expandedRecipients.add(match.uid);
+      if (match.fbUid) expandedRecipients.add(match.fbUid);
+    }
+  }
+
   const acc = req.authAccount!;
   const owners = Array.from(
     new Set([
       acc.uid,
       ...(acc.fbUid ? [acc.fbUid] : []),
-      ...(Array.isArray(allowedUids) ? allowedUids.map(String) : []),
+      ...expandedRecipients,
     ])
   );
 

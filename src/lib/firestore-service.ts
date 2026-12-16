@@ -32,6 +32,32 @@ import {
   PrivacySettings,
 } from '../types';
 
+// ================= SANITIZATION HELPERS =================
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function stripUndefinedFields<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedFields(item)) as unknown as T;
+  }
+  if (isPlainObject(value)) {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (val !== undefined) {
+        clean[key] = stripUndefinedFields(val);
+      }
+    }
+    return clean as T;
+  }
+  return value;
+}
+
 // ================= USER & PRIVATE PEER RESOLUTION (ZERO BULK DIRECTORY) =================
 
 export async function getUserProfile(uid: string): Promise<MRSUser | null> {
@@ -60,26 +86,85 @@ export async function getDirectoryProfile(uid: string): Promise<MRSUser | null> 
 }
 
 export async function saveUserProfile(user: MRSUser): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const safePublicKey = user.publicKey?.trim() ? user.publicKey : 'pending-key-sync';
+  const safeFingerprint = user.keyFingerprint?.trim() ? user.keyFingerprint : 'pending-key-sync';
+
   try {
-    await setDoc(doc(db, 'users', user.uid), user, { merge: true });
-    await setDoc(
-      doc(db, 'directory', user.uid),
-      {
+    const userRef = doc(db, 'users', user.uid);
+    const userSnap = await getDoc(userRef);
+
+    if (userSnap.exists()) {
+      const userUpdates = stripUndefinedFields({
+        displayName: user.displayName,
+        recoveryEmail: user.recoveryEmail,
+        isRecoveryEmailVerified: user.isRecoveryEmailVerified,
+        ...(user.publicKey?.trim() ? { publicKey: user.publicKey } : {}),
+        ...(user.keyFingerprint?.trim() ? { keyFingerprint: user.keyFingerprint } : {}),
+        status: user.status || 'online',
+        statusMessage: user.statusMessage,
+        avatarUrl: user.avatarUrl,
+        lastSeen: nowIso,
+        privacySettings: user.privacySettings,
+        secretCode: user.secretCode,
+      });
+      await updateDoc(userRef, userUpdates);
+    } else {
+      const newProfile = stripUndefinedFields({
         uid: user.uid,
         mrsId: user.mrsId,
         displayName: user.displayName,
-        secretCode: user.secretCode || '',
-        role: user.role,
-        publicKey: user.publicKey,
-        keyFingerprint: user.keyFingerprint,
-        isSuspended: user.isSuspended,
-        status: user.status,
-        statusMessage: user.statusMessage || '',
-        avatarUrl: user.avatarUrl || '',
-        lastSeen: new Date().toISOString(),
-      },
-      { merge: true }
-    );
+        secretCode: user.secretCode ?? '',
+        role: user.role || 'operative',
+        isSuspended: Boolean(user.isSuspended),
+        isApproved: user.isApproved ?? true,
+        recoveryEmail: user.recoveryEmail,
+        isRecoveryEmailVerified: user.isRecoveryEmailVerified,
+        publicKey: safePublicKey,
+        keyFingerprint: safeFingerprint,
+        status: user.status || 'online',
+        statusMessage: user.statusMessage ?? '',
+        avatarUrl: user.avatarUrl ?? '',
+        lastSeen: user.lastSeen || nowIso,
+        email: user.email,
+        privacySettings: user.privacySettings,
+        createdAt: user.createdAt || nowIso,
+      });
+      await setDoc(userRef, newProfile);
+    }
+
+    const dirRef = doc(db, 'directory', user.uid);
+    const dirSnap = await getDoc(dirRef);
+
+    if (dirSnap.exists()) {
+      const dirUpdates = stripUndefinedFields({
+        displayName: user.displayName,
+        ...(user.publicKey?.trim() ? { publicKey: user.publicKey } : {}),
+        ...(user.keyFingerprint?.trim() ? { keyFingerprint: user.keyFingerprint } : {}),
+        status: user.status || 'online',
+        statusMessage: user.statusMessage,
+        avatarUrl: user.avatarUrl,
+        lastSeen: nowIso,
+        secretCode: user.secretCode,
+      });
+      await updateDoc(dirRef, dirUpdates);
+    } else {
+      const newDirProfile = stripUndefinedFields({
+        uid: user.uid,
+        mrsId: user.mrsId,
+        displayName: user.displayName,
+        secretCode: user.secretCode ?? '',
+        role: user.role || 'operative',
+        publicKey: user.publicKey || '',
+        keyFingerprint: user.keyFingerprint || '',
+        isSuspended: Boolean(user.isSuspended),
+        status: user.status || 'online',
+        statusMessage: user.statusMessage ?? '',
+        avatarUrl: user.avatarUrl ?? '',
+        lastSeen: nowIso,
+      });
+      await setDoc(dirRef, newDirProfile);
+    }
   } catch (err) {
     console.warn('[Profile Write]', err);
   }
@@ -405,7 +490,29 @@ export async function updateConversationOptions(
   updates: Partial<Conversation>
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'conversations', convId), updates);
+    const allowedKeys = new Set([
+      'participantNames',
+      'unreadCounts',
+      'typingUsers',
+      'pinnedBy',
+      'pinnedMessageId',
+      'pinnedMessageSnippet',
+      'unreadMarkBy',
+      'archivedBy',
+      'mutedBy',
+      'disappearingDurationSeconds',
+      'lastMessageSnippet',
+      'lastMessageTimestamp',
+      'updatedAt',
+    ]);
+    const sanitized: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(updates)) {
+      if (allowedKeys.has(k) && v !== undefined) {
+        sanitized[k] = v;
+      }
+    }
+    if (Object.keys(sanitized).length === 0) return;
+    await updateDoc(doc(db, 'conversations', convId), stripUndefinedFields(sanitized));
   } catch (err) {
     console.warn('[Conv Options Update]', err);
   }
@@ -534,12 +641,14 @@ export async function sendEncryptedMessage(
   message: Omit<EncryptedMessage, 'id'>
 ): Promise<string> {
   const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+  const sanitizedMessage = stripUndefinedFields({
+    ...message,
+    keyFingerprint: message.keyFingerprint?.trim() ? message.keyFingerprint : 'device-local-key',
+    id: msgId,
+  });
 
   try {
-    await setDoc(doc(db, 'conversations', convId, 'messages', msgId), {
-      ...message,
-      id: msgId,
-    });
+    await setDoc(doc(db, 'conversations', convId, 'messages', msgId), sanitizedMessage);
 
     const convRef = doc(db, 'conversations', convId);
     let snippet = '[Encrypted Message]';
@@ -853,7 +962,7 @@ export async function saveEncryptedAttachment(
   attachment: EncryptedAttachment
 ): Promise<void> {
   try {
-    await setDoc(doc(db, 'attachments', attachment.attachmentId), attachment);
+    await setDoc(doc(db, 'attachments', attachment.attachmentId), stripUndefinedFields(attachment));
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `attachments/${attachment.attachmentId}`);
   }
@@ -939,10 +1048,10 @@ export async function publishStatusUpdate(
   status: Omit<StatusUpdate, 'id'>
 ): Promise<string> {
   const statusId = `stat_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const record: StatusUpdate = {
+  const record: StatusUpdate = stripUndefinedFields({
     ...status,
     id: statusId,
-  };
+  });
   try {
     await setDoc(doc(db, 'statuses', statusId), record);
     return statusId;
@@ -1034,7 +1143,26 @@ export async function deleteStatus(statusId: string): Promise<void> {
 
 export async function createCallSession(callSession: CallSession): Promise<string> {
   try {
-    await setDoc(doc(db, 'calls', callSession.callId), callSession);
+    const cleanSession = stripUndefinedFields({
+      callId: callSession.callId,
+      callerUid: callSession.callerUid,
+      callerMrsId: callSession.callerMrsId,
+      callerName: callSession.callerName,
+      calleeUid: callSession.calleeUid,
+      calleeMrsId: callSession.calleeMrsId,
+      calleeName: callSession.calleeName,
+      type: callSession.type,
+      status: callSession.status,
+      offer: callSession.offer,
+      answer: callSession.answer,
+      callerCandidates: callSession.callerCandidates,
+      calleeCandidates: callSession.calleeCandidates,
+      createdAt: callSession.createdAt,
+      endedAt: callSession.endedAt,
+      durationSeconds: callSession.durationSeconds,
+      failureReason: callSession.failureReason,
+    });
+    await setDoc(doc(db, 'calls', callSession.callId), cleanSession);
     return callSession.callId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `calls/${callSession.callId}`);
@@ -1101,7 +1229,24 @@ export async function updateCallSession(
   updates: Partial<CallSession>
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'calls', callId), updates);
+    const allowedKeys = new Set([
+      'status',
+      'offer',
+      'answer',
+      'callerCandidates',
+      'calleeCandidates',
+      'endedAt',
+      'durationSeconds',
+      'failureReason',
+    ]);
+    const sanitized: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(updates)) {
+      if (allowedKeys.has(k) && v !== undefined) {
+        sanitized[k] = v;
+      }
+    }
+    if (Object.keys(sanitized).length === 0) return;
+    await updateDoc(doc(db, 'calls', callId), stripUndefinedFields(sanitized));
   } catch {}
 }
 
@@ -1120,14 +1265,14 @@ export async function addCallIceCandidate(
 
     const field = isCaller ? 'callerCandidates' : 'calleeCandidates';
     await updateDoc(callRef, {
-      [field]: [...currentCandidates, candidate],
+      [field]: [...currentCandidates, stripUndefinedFields(candidate)],
     });
   } catch {}
 }
 
 export async function saveCallRecord(record: CallRecord): Promise<void> {
   try {
-    await setDoc(doc(db, 'call_history', record.id), record);
+    await setDoc(doc(db, 'call_history', record.id), stripUndefinedFields(record));
   } catch {}
 }
 
@@ -1204,11 +1349,14 @@ export async function logAuditEvent(
 ): Promise<void> {
   try {
     const logId = `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    await setDoc(doc(db, 'audit_logs', logId), {
-      ...event,
-      id: logId,
-      timestamp: new Date().toISOString(),
-    });
+    await setDoc(
+      doc(db, 'audit_logs', logId),
+      stripUndefinedFields({
+        ...event,
+        id: logId,
+        timestamp: new Date().toISOString(),
+      })
+    );
   } catch {}
 }
 
@@ -1216,14 +1364,14 @@ export async function submitIncidentReport(
   incident: Omit<SecurityIncident, 'id' | 'createdAt' | 'updatedAt' | 'status'> & { reporterUid?: string }
 ): Promise<string> {
   const id = `inc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-  const record: SecurityIncident & { reporterUid: string } = {
+  const record: SecurityIncident & { reporterUid: string } = stripUndefinedFields({
     ...incident,
     reporterUid: incident.reporterUid || auth.currentUser?.uid || '',
     id,
     status: 'open',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-  };
+  });
   try {
     await setDoc(doc(db, 'reports', id), record);
     return id;

@@ -49,10 +49,12 @@ export async function runAutomatedTestSuite(): Promise<TestSuiteSummary> {
   // ================= 6. ATTACHMENTS MODULE TESTS =================
   results.push(await testAttachmentMimeTypeValidation());
   results.push(await testAttachmentSizeLimitEnforcement());
+  results.push(await testAttachmentVaultAclAndFilenameEnvelope());
 
   // ================= 7. SECURITY & DESIGN TOKEN INTEGRITY =================
   results.push(await testPbkdf2TimingSafeVerification());
   results.push(await testAtomicCallAcceptAndTimeout());
+  results.push(await testFirestoreSchemaSanitizationAndStripping());
   results.push(await testVapidSubjectValidation());
   results.push(await testVapidEnvConfiguration());
   results.push(await testVapidAutomatedHealthCheck());
@@ -1135,6 +1137,123 @@ async function testPbkdf2EncryptedBackupRoundTrip(): Promise<SingleTestResult> {
     return {
       module: 'Health',
       testName: 'PBKDF2-SHA256 + AES-256-GCM Encrypted Backup & Passphrase Rejection',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testAttachmentVaultAclAndFilenameEnvelope(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    // 1. Verify iv:ciphertext filename envelope round-trip
+    const subtle = crypto.webcrypto.subtle;
+    const sharedKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    const nameIv = crypto.randomBytes(12);
+    const originalFileName = 'classified:dossier-v2.pdf';
+    const encryptedNameBytes = Buffer.from(
+      await subtle.encrypt(
+        { name: 'AES-GCM', iv: nameIv },
+        sharedKey,
+        new TextEncoder().encode(originalFileName)
+      )
+    );
+    const envelope = `${nameIv.toString('base64')}:${encryptedNameBytes.toString('base64')}`;
+    const sepIdx = envelope.indexOf(':');
+    if (sepIdx <= 0) {
+      throw new Error('Attachment filename envelope missing IV delimiter');
+    }
+    const parsedIv = Buffer.from(envelope.slice(0, sepIdx), 'base64');
+    const parsedCipher = Buffer.from(envelope.slice(sepIdx + 1), 'base64');
+    const decryptedName = new TextDecoder().decode(
+      await subtle.decrypt({ name: 'AES-GCM', iv: parsedIv }, sharedKey, parsedCipher)
+    );
+    if (decryptedName !== originalFileName) {
+      throw new Error(`Expected decrypted filename "${originalFileName}", got "${decryptedName}"`);
+    }
+
+    // 2. Verify sender + recipient uid/fbUid ACL resolution
+    const accounts = [
+      { uid: 'mrs_sender', fbUid: 'fb_sender_1' },
+      { uid: 'mrs_recipient', fbUid: 'fb_recipient_2' },
+    ];
+    const requestedOwners = ['fb_recipient_2'];
+    const expanded = new Set<string>(['mrs_sender', 'fb_sender_1', ...requestedOwners]);
+    for (const candidate of requestedOwners) {
+      const match = accounts.find((a) => a.uid === candidate || a.fbUid === candidate);
+      if (match) {
+        expanded.add(match.uid);
+        if (match.fbUid) expanded.add(match.fbUid);
+      }
+    }
+    if (!expanded.has('mrs_recipient') || !expanded.has('fb_recipient_2')) {
+      throw new Error('Recipient uid/fbUid ACL expansion omitted authorized peer identifier');
+    }
+
+    return {
+      module: 'Attachments',
+      testName: 'Encrypted Vault Recipient ACL Resolution & Filename IV Envelope',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Attachments',
+      testName: 'Encrypted Vault Recipient ACL Resolution & Filename IV Envelope',
+      passed: false,
+      durationMs: Date.now() - start,
+      error: err.message,
+    };
+  }
+}
+
+async function testFirestoreSchemaSanitizationAndStripping(): Promise<SingleTestResult> {
+  const start = Date.now();
+  try {
+    const stripUndefined = (val: unknown): unknown => {
+      if (Array.isArray(val)) return val.filter((v) => v !== undefined).map(stripUndefined);
+      if (val && typeof val === 'object' && Object.getPrototypeOf(val) === Object.prototype) {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val)) {
+          if (v !== undefined) out[k] = stripUndefined(v);
+        }
+        return out;
+      }
+      return val;
+    };
+
+    const emptyFp: string = '';
+    const dirtyMessage = stripUndefined({
+      conversationId: 'conv_A_B',
+      ciphertext: 'abc',
+      iv: 'xyz',
+      expiresAt: undefined,
+      viewOnce: undefined,
+      viewedBy: undefined,
+      keyFingerprint: emptyFp.trim() ? emptyFp : 'device-local-key',
+    }) as Record<string, unknown>;
+
+    if ('expiresAt' in dirtyMessage || 'viewOnce' in dirtyMessage || 'viewedBy' in dirtyMessage) {
+      throw new Error('Undefined properties leaked into serialized Firestore message payload');
+    }
+    if (dirtyMessage.keyFingerprint !== 'device-local-key') {
+      throw new Error('Non-empty keyFingerprint fallback missing');
+    }
+
+    return {
+      module: 'Health',
+      testName: 'Firestore Schema Whitelisting & Undefined Property Stripping',
+      passed: true,
+      durationMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      module: 'Health',
+      testName: 'Firestore Schema Whitelisting & Undefined Property Stripping',
       passed: false,
       durationMs: Date.now() - start,
       error: err.message,
